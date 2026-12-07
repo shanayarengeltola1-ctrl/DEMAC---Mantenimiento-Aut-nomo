@@ -1,0 +1,6 @@
+{
+  "name": "DEMAC – Mantenimiento Autónomo Ariztía",
+  "description": "Sistema profesional de gestión de Mantenimiento Autónomo DEMAC para Ariztía: tarjetas LDA y FDC, estándares LILA, seguimiento de mejoras, áreas, equipos e informes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
