@@ -16,9 +16,17 @@ export function generateSequentialCode(prefix: string, existingCodes: string[], 
   return `${prefix}-${String(next).padStart(padLength, '0')}`;
 }
 
-export function generateId(prefix = 'id'): string {
+export const TEST_RECORD_PREFIX = 'test_';
+
+export function isTestRecordId(id?: string | null): boolean {
+  return Boolean(id && id.startsWith(TEST_RECORD_PREFIX));
+}
+
+export function generateId(prefix = 'id', isTest = false): string {
+  const cleanPrefix = prefix.replace(/^test_/, '');
+  const basePrefix = isTest ? `${TEST_RECORD_PREFIX}${cleanPrefix}` : cleanPrefix;
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `${prefix}_${crypto.randomUUID()}`;
+    return `${basePrefix}_${crypto.randomUUID()}`;
   }
-  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+  return `${basePrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 }

@@ -1,5 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Search, Pencil, Trash2, CheckCircle2, X, ClipboardCheck } from 'lucide-react';
+import {
+  Plus,
+  Search,
+  Pencil,
+  Trash2,
+  CheckCircle2,
+  X,
+  ClipboardCheck,
+  AlertCircle,
+} from 'lucide-react';
 import {
   CategoriaLila,
   DemacDatabase,
@@ -8,26 +17,35 @@ import {
   RegistroEjecucionLila,
   TurnoPlanta,
 } from '../types/demac';
-import { generateId, generateSequentialCode } from '../utils/codeGenerator';
+import { generateId, generateSequentialCode, isTestRecordId } from '../utils/codeGenerator';
 import { normalizeTarjetaLila } from './TarjetaLilaSection';
 import { normalizeEpp } from './TarjetaEppHerramientasSection';
+import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 
 interface LilaModuleProps {
   db: DemacDatabase;
-  onSaveEstandar: (estandar: EstandarLila) => void;
-  onDeleteEstandar: (id: string) => void;
-  onSaveEjecucion: (ejecucion: RegistroEjecucionLila) => void;
+  testMode?: boolean;
+  onSaveEstandar: (estandar: EstandarLila) => Promise<{ ok: boolean; error?: string }> | void;
+  onDeleteEstandar: (id: string) => Promise<{ ok: boolean; error?: string }> | void;
+  onSaveEjecucion: (ejecucion: RegistroEjecucionLila) => Promise<{ ok: boolean; error?: string }> | void;
+  onDeleteEjecucion: (id: string) => Promise<{ ok: boolean; error?: string }> | void;
 }
 
 const CATEGORIAS: CategoriaLila[] = ['Limpieza', 'Inspección', 'Lubricación', 'Ajuste'];
 const FRECUENCIAS: FrecuenciaLila[] = ['Diaria', 'Semanal', 'Quincenal', 'Mensual'];
 const TURNOS: TurnoPlanta[] = ['Turno A (Mañana)', 'Turno B (Tarde)', 'Turno C (Noche)'];
 
+type LilaDeleteTarget =
+  | { kind: 'estandar'; item: EstandarLila }
+  | { kind: 'ejecucion'; item: RegistroEjecucionLila };
+
 export const LilaModule: React.FC<LilaModuleProps> = ({
   db,
+  testMode = false,
   onSaveEstandar,
   onDeleteEstandar,
   onSaveEjecucion,
+  onDeleteEjecucion,
 }) => {
   const [subTab, setSubTab] = useState<'tarjetas' | 'estandares' | 'checklist'>('tarjetas');
   const [search, setSearch] = useState('');
@@ -38,10 +56,13 @@ export const LilaModule: React.FC<LilaModuleProps> = ({
   const [checkFecha, setCheckFecha] = useState(() => new Date().toISOString().slice(0, 10));
   const [checkTurno, setCheckTurno] = useState<TurnoPlanta>('Turno A (Mañana)');
   const [ejecutor, setEjecutor] = useState('');
+  const [checklistError, setChecklistError] = useState('');
 
-  // Form modal state
+  // Form modal state (Estándar LILA)
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [formError, setFormError] = useState('');
+  const [saving, setSaving] = useState(false);
   const [codigo, setCodigo] = useState('');
   const [area, setArea] = useState('');
   const [equipo, setEquipo] = useState('');
@@ -54,12 +75,32 @@ export const LilaModule: React.FC<LilaModuleProps> = ({
   const [seguridadEpp, setSeguridadEpp] = useState('Bloqueo LOTO y guantes de seguridad');
   const [activo, setActivo] = useState(true);
 
+  // Edit modal state (Ejecución LILA)
+  const [editingEj, setEditingEj] = useState<RegistroEjecucionLila | null>(null);
+  const [ejFecha, setEjFecha] = useState('');
+  const [ejTurno, setEjTurno] = useState<TurnoPlanta>('Turno A (Mañana)');
+  const [ejEjecutadoPor, setEjEjecutadoPor] = useState('');
+  const [ejCumplido, setEjCumplido] = useState(true);
+  const [ejObservacion, setEjObservacion] = useState('');
+  const [ejSaving, setEjSaving] = useState(false);
+  const [ejError, setEjError] = useState('');
+
+  // Delete confirmation state
+  const [deleteTarget, setDeleteTarget] = useState<LilaDeleteTarget | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+
   const areaMap = useMemo(() => new Map(db.areas.map((a) => [a.id, a.nombre])), [db.areas]);
   const equipoMap = useMemo(() => new Map(db.equipos.map((e) => [e.id, e])), [db.equipos]);
+  const estandarMap = useMemo(
+    () => new Map(db.estandaresLila.map((e) => [e.id, e])),
+    [db.estandaresLila]
+  );
 
   const openNewForm = () => {
     const nextCode = generateSequentialCode('LILA', db.estandaresLila.map((l) => l.codigo));
     setEditingId(null);
+    setFormError('');
     setCodigo(nextCode);
     setArea('');
     setEquipo('');
@@ -76,6 +117,7 @@ export const LilaModule: React.FC<LilaModuleProps> = ({
 
   const openEditForm = (item: EstandarLila) => {
     setEditingId(item.id);
+    setFormError('');
     setCodigo(item.codigo);
     setArea(item.area || (item.areaId ? areaMap.get(item.areaId) || '' : ''));
     setEquipo(item.equipo || (item.equipoId ? equipoMap.get(item.equipoId)?.nombre || '' : ''));
@@ -90,32 +132,54 @@ export const LilaModule: React.FC<LilaModuleProps> = ({
     setFormOpen(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
+    setFormError('');
+
+    const duplicate = db.estandaresLila.some(
+      (est) => est.id !== editingId && est.codigo.trim().toLowerCase() === codigo.trim().toLowerCase()
+    );
+    if (duplicate) {
+      setFormError(`Ya existe un estándar LILA registrado con el código ${codigo}.`);
+      return;
+    }
+
     const matchedArea = db.areas.find(
       (a) => a.nombre.trim().toLowerCase() === area.trim().toLowerCase()
     );
     const matchedEq = db.equipos.find(
       (eq) => eq.nombre.trim().toLowerCase() === equipo.trim().toLowerCase()
     );
-    onSaveEstandar({
-      id: editingId || generateId('lila'),
-      codigo,
-      areaId: matchedArea?.id,
-      equipoId: matchedEq?.id,
-      area: area.trim(),
-      equipo: equipo.trim(),
-      categoria,
-      actividad: actividad.trim(),
-      criterioEstandar: criterioEstandar.trim(),
-      metodoHerramienta: metodoHerramienta.trim(),
-      frecuencia,
-      tiempoMinutos: Number(tiempoMinutos) || 5,
-      seguridadEpp: seguridadEpp.trim(),
-      activo,
-      creadoEn: new Date().toISOString(),
-    });
-    setFormOpen(false);
+
+    setSaving(true);
+    try {
+      const existing = editingId ? estandarMap.get(editingId) : undefined;
+      const res = await onSaveEstandar({
+        id: editingId || generateId('lila', testMode),
+        codigo,
+        areaId: matchedArea?.id,
+        equipoId: matchedEq?.id,
+        area: area.trim(),
+        equipo: equipo.trim(),
+        categoria,
+        actividad: actividad.trim(),
+        criterioEstandar: criterioEstandar.trim(),
+        metodoHerramienta: metodoHerramienta.trim(),
+        frecuencia,
+        tiempoMinutos: Number(tiempoMinutos) || 5,
+        seguridadEpp: seguridadEpp.trim(),
+        activo,
+        creadoEn: existing?.creadoEn || new Date().toISOString(),
+      });
+      if (res && !res.ok) {
+        setFormError(res.error || 'No se pudo guardar el estándar LILA en Supabase.');
+        return;
+      }
+      setFormOpen(false);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const filteredStandards = useMemo(() => {
@@ -146,10 +210,20 @@ export const LilaModule: React.FC<LilaModuleProps> = ({
     return map;
   }, [db.ejecucionesLila, checkFecha, checkTurno]);
 
-  const handleLogCheck = (estandarId: string, cumplido: boolean) => {
+  const sortedEjecuciones = useMemo(
+    () =>
+      [...db.ejecucionesLila].sort((a, b) => {
+        if (a.fecha !== b.fecha) return b.fecha.localeCompare(a.fecha);
+        return a.turno.localeCompare(b.turno);
+      }),
+    [db.ejecucionesLila]
+  );
+
+  const handleLogCheck = async (estandarId: string, cumplido: boolean) => {
+    setChecklistError('');
     const existing = executionLookup.get(estandarId);
-    onSaveEjecucion({
-      id: existing?.id || generateId('ej'),
+    const res = await onSaveEjecucion({
+      id: existing?.id || generateId('ej', testMode),
       estandarId,
       fecha: checkFecha,
       turno: checkTurno,
@@ -157,6 +231,62 @@ export const LilaModule: React.FC<LilaModuleProps> = ({
       cumplido,
       observacion: cumplido ? 'Ejecutado conforme estándar' : 'Requiere revisión / pendiente',
     });
+    if (res && !res.ok) {
+      setChecklistError(res.error || 'No se pudo registrar la ejecución LILA en Supabase.');
+    }
+  };
+
+  const openEditEjecucion = (ej: RegistroEjecucionLila) => {
+    setEditingEj(ej);
+    setEjFecha(ej.fecha);
+    setEjTurno(ej.turno);
+    setEjEjecutadoPor(ej.ejecutadoPor);
+    setEjCumplido(ej.cumplido);
+    setEjObservacion(ej.observacion || '');
+    setEjError('');
+  };
+
+  const handleSaveEjecucionEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingEj || ejSaving) return;
+    setEjError('');
+    setEjSaving(true);
+    try {
+      const res = await onSaveEjecucion({
+        ...editingEj,
+        fecha: ejFecha,
+        turno: ejTurno,
+        ejecutadoPor: ejEjecutadoPor.trim() || 'Administrador',
+        cumplido: ejCumplido,
+        observacion: ejObservacion.trim(),
+      });
+      if (res && !res.ok) {
+        setEjError(res.error || 'No se pudo actualizar la ejecución LILA en Supabase.');
+        return;
+      }
+      setEditingEj(null);
+    } finally {
+      setEjSaving(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      const res =
+        deleteTarget.kind === 'estandar'
+          ? await onDeleteEstandar(deleteTarget.item.id)
+          : await onDeleteEjecucion(deleteTarget.item.id);
+      if (res && !res.ok) {
+        setDeleteError(res.error || 'No se pudo eliminar el registro en Supabase.');
+        return;
+      }
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const checklistStats = useMemo(() => {
@@ -454,9 +584,16 @@ export const LilaModule: React.FC<LilaModuleProps> = ({
                     return (
                       <tr key={item.id} className="hover:bg-slate-50">
                         <td className="py-3 px-4 align-top whitespace-nowrap">
-                          <p className="font-mono tabular-nums font-bold text-[#14532D]">
-                            {item.codigo}
-                          </p>
+                          <div className="flex items-center gap-1.5">
+                            <p className="font-mono tabular-nums font-bold text-[#14532D]">
+                              {item.codigo}
+                            </p>
+                            {isTestRecordId(item.id) && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide rounded bg-amber-100 text-amber-800 border border-amber-200">
+                                Prueba
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xs font-semibold text-[#15803D] mt-0.5">
                             {item.categoria}
                           </p>
@@ -486,22 +623,27 @@ export const LilaModule: React.FC<LilaModuleProps> = ({
                           </p>
                         </td>
                         <td className="py-3 px-4 align-top text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                             <button
                               type="button"
                               onClick={() => openEditForm(item)}
                               aria-label={`Editar ${item.codigo}`}
-                              className="p-1.5 rounded-md text-slate-600 hover:text-[#14532D] hover:bg-slate-100 cursor-pointer"
+                              className="px-2.5 py-1.5 rounded-md border border-emerald-200 bg-emerald-50 text-xs font-semibold text-[#14532D] hover:bg-emerald-100 inline-flex items-center gap-1 cursor-pointer"
                             >
-                              <Pencil className="w-4 h-4" />
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>Editar</span>
                             </button>
                             <button
                               type="button"
-                              onClick={() => onDeleteEstandar(item.id)}
+                              onClick={() => {
+                                setDeleteError('');
+                                setDeleteTarget({ kind: 'estandar', item });
+                              }}
                               aria-label={`Eliminar ${item.codigo}`}
-                              className="p-1.5 rounded-md text-slate-600 hover:text-red-700 hover:bg-red-50 cursor-pointer"
+                              className="px-2.5 py-1.5 rounded-md border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1 cursor-pointer"
                             >
-                              <Trash2 className="w-4 h-4" />
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Eliminar</span>
                             </button>
                           </div>
                         </td>
@@ -515,7 +657,14 @@ export const LilaModule: React.FC<LilaModuleProps> = ({
         </>
       ) : (
         /* Sub-vista Checklist de Ejecución Diaria LILA */
-        <div className="space-y-4">
+        <div className="space-y-5">
+          {checklistError && (
+            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{checklistError}</span>
+            </div>
+          )}
+
           <div className="bg-white border border-slate-200 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-4 gap-4 items-end">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -597,7 +746,7 @@ export const LilaModule: React.FC<LilaModuleProps> = ({
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleLogCheck(est.id, true)}
+                        onClick={() => void handleLogCheck(est.id, true)}
                         className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
                           exec?.cumplido === true
                             ? 'bg-[#15803D] text-white border-[#15803D]'
@@ -608,7 +757,7 @@ export const LilaModule: React.FC<LilaModuleProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleLogCheck(est.id, false)}
+                        onClick={() => void handleLogCheck(est.id, false)}
                         className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
                           exec && exec.cumplido === false
                             ? 'bg-red-700 text-white border-red-700'
@@ -621,6 +770,118 @@ export const LilaModule: React.FC<LilaModuleProps> = ({
                   </div>
                 );
               })}
+            {db.estandaresLila.filter((e) => e.activo).length === 0 && (
+              <div className="p-8 text-center text-sm text-slate-500">
+                No hay estándares LILA activos registrados para evaluar en el checklist.
+              </div>
+            )}
+          </div>
+
+          {/* Historial de Ejecuciones LILA Registradas con Editar y Eliminar */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[#14532D]">
+                  Historial de Ejecuciones LILA Registradas ({sortedEjecuciones.length})
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Administre, edite o elimine ejecuciones registradas por fecha y turno.
+                </p>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                    <th className="py-3 px-4">Fecha / Turno</th>
+                    <th className="py-3 px-4">Estándar LILA</th>
+                    <th className="py-3 px-4">Ejecutado por</th>
+                    <th className="py-3 px-4">Resultado / Observación</th>
+                    <th className="py-3 px-4 text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {sortedEjecuciones.map((ej) => {
+                    const est = estandarMap.get(ej.estandarId);
+                    return (
+                      <tr key={ej.id} className="hover:bg-slate-50">
+                        <td className="py-3 px-4 align-top whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono tabular-nums text-xs font-bold text-[#14532D]">
+                              {ej.fecha}
+                            </span>
+                            {isTestRecordId(ej.id) && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide rounded bg-amber-100 text-amber-800 border border-amber-200">
+                                Prueba
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-600 mt-0.5">{ej.turno}</p>
+                        </td>
+                        <td className="py-3 px-4 align-top max-w-xs">
+                          <p className="font-mono text-xs font-bold text-[#15803D]">
+                            {est?.codigo || ej.estandarId}
+                          </p>
+                          <p className="text-xs text-slate-800 mt-0.5">
+                            {est?.actividad || 'Estándar no disponible'}
+                          </p>
+                        </td>
+                        <td className="py-3 px-4 align-top text-xs font-medium text-slate-700 whitespace-nowrap">
+                          {ej.ejecutadoPor}
+                        </td>
+                        <td className="py-3 px-4 align-top max-w-sm">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded text-[11px] font-bold ${
+                              ej.cumplido
+                                ? 'bg-emerald-100 text-[#14532D]'
+                                : 'bg-red-100 text-red-800'
+                            }`}
+                          >
+                            {ej.cumplido ? 'Cumplido' : 'Desviación'}
+                          </span>
+                          {ej.observacion && (
+                            <p className="text-xs text-slate-600 mt-1">{ej.observacion}</p>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 align-top text-right whitespace-nowrap">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditEjecucion(ej)}
+                              aria-label={`Editar ejecución ${ej.fecha}`}
+                              className="px-2.5 py-1.5 rounded-md border border-emerald-200 bg-emerald-50 text-xs font-semibold text-[#14532D] hover:bg-emerald-100 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>Editar</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeleteError('');
+                                setDeleteTarget({ kind: 'ejecucion', item: ej });
+                              }}
+                              aria-label={`Eliminar ejecución ${ej.fecha}`}
+                              className="px-2.5 py-1.5 rounded-md border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Eliminar</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {sortedEjecuciones.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="py-8 text-center text-sm text-slate-500">
+                        Aún no hay ejecuciones LILA registradas.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -810,26 +1071,203 @@ export const LilaModule: React.FC<LilaModuleProps> = ({
                 <span>Estándar activo en checklist diario</span>
               </label>
 
+              {formError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{formError}</span>
+                </div>
+              )}
+
               <div className="pt-4 border-t border-slate-200 flex justify-end gap-2.5">
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => setFormOpen(false)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 text-xs font-semibold text-white bg-[#15803D] hover:bg-[#166534] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  disabled={saving}
+                  className="px-5 py-2 text-xs font-semibold text-white bg-[#15803D] hover:bg-[#166534] rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>Guardar estándar</span>
+                  <span>{saving ? 'Guardando...' : 'Guardar estándar'}</span>
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      {/* Modal Edición de Ejecución LILA */}
+      {editingEj && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
+          onClick={() => {
+            if (!ejSaving) setEditingEj(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-xl border border-slate-200 w-full max-w-lg overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 bg-[#14532D] text-white flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold">Editar Ejecución LILA</h3>
+                <p className="text-xs text-slate-200 mt-0.5">
+                  {estandarMap.get(editingEj.estandarId)?.codigo || editingEj.estandarId} ·{' '}
+                  {estandarMap.get(editingEj.estandarId)?.actividad || 'Registro de cumplimiento'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={ejSaving}
+                onClick={() => setEditingEj(null)}
+                className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveEjecucionEdit(e)} className="p-6 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Fecha</label>
+                  <input
+                    type="date"
+                    required
+                    value={ejFecha}
+                    onChange={(e) => setEjFecha(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Turno</label>
+                  <select
+                    value={ejTurno}
+                    onChange={(e) => setEjTurno(e.target.value as TurnoPlanta)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    {TURNOS.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Ejecutado / Validado por
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={ejEjecutadoPor}
+                  onChange={(e) => setEjEjecutadoPor(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Resultado del chequeo
+                </label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEjCumplido(true)}
+                    className={`px-3 py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
+                      ejCumplido
+                        ? 'bg-[#15803D] text-white border-[#15803D]'
+                        : 'bg-white text-slate-700 border-slate-300'
+                    }`}
+                  >
+                    Cumplido
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEjCumplido(false)}
+                    className={`px-3 py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
+                      !ejCumplido
+                        ? 'bg-red-700 text-white border-red-700'
+                        : 'bg-white text-slate-700 border-slate-300'
+                    }`}
+                  >
+                    Desviación
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Observación
+                </label>
+                <textarea
+                  rows={2}
+                  value={ejObservacion}
+                  onChange={(e) => setEjObservacion(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              {ejError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{ejError}</span>
+                </div>
+              )}
+
+              <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={ejSaving}
+                  onClick={() => setEditingEj(null)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={ejSaving}
+                  className="px-5 py-2 text-xs font-semibold text-white bg-[#15803D] hover:bg-[#166534] rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{ejSaving ? 'Guardando...' : 'Guardar cambios'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        title={
+          deleteTarget?.kind === 'estandar'
+            ? `Eliminar estándar ${deleteTarget.item.codigo}`
+            : 'Eliminar ejecución LILA'
+        }
+        itemLabel={
+          deleteTarget
+            ? deleteTarget.kind === 'estandar'
+              ? `${deleteTarget.item.codigo} · ${deleteTarget.item.actividad}`
+              : `${estandarMap.get(deleteTarget.item.estandarId)?.codigo || 'LILA'} · ${
+                  deleteTarget.item.fecha
+                } (${deleteTarget.item.turno})`
+            : undefined
+        }
+        message="¿Estás seguro de que deseas eliminar este registro? Esta acción no se puede deshacer."
+        deleting={deleting}
+        error={deleteError}
+        onCancel={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
+        onConfirm={handleConfirmDelete}
+      />
     </div>
   );
 };

@@ -19,6 +19,7 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
           'apple-touch-icon.png',
           'assets/aistudio/image_fe48648e.png',
+          'assets/aistudio/ariztia_logo_transparent.png',
         ],
         manifest: {
           id: '/',

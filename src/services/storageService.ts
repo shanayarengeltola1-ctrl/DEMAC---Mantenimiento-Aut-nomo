@@ -17,6 +17,7 @@ import {
   isSupabaseConfigured,
   uploadImageToSupabase,
 } from './supabaseClient';
+import { isTestRecordId } from '../utils/codeGenerator';
 
 const DB_STORAGE_KEY = 'demac_ariztia_db_v2';
 const LEGACY_STORAGE_KEY = 'demac_ariztia_db_v1';
@@ -799,7 +800,113 @@ export async function deleteRecordFromSupabase(
     };
   }
 }
+export interface TestRecordsBatchDeletePayload {
+  tarjetas: string[];
+  mejoras: string[];
+  estandaresLila: string[];
+  ejecucionesLila: string[];
+}
 
+export async function deleteTestRecordsBatchFromSupabase(
+  payload: TestRecordsBatchDeletePayload
+): Promise<CloudWriteResult & { deletedCount: number }> {
+  const safeEjecuciones = payload.ejecucionesLila.filter((id) => isTestRecordId(id));
+  const safeEstandares = payload.estandaresLila.filter((id) => isTestRecordId(id));
+  const safeMejoras = payload.mejoras.filter((id) => isTestRecordId(id));
+  const safeTarjetas = payload.tarjetas.filter((id) => isTestRecordId(id));
+
+  const totalCount =
+    safeEjecuciones.length + safeEstandares.length + safeMejoras.length + safeTarjetas.length;
+
+  if (totalCount === 0) {
+    return {
+      ok: false,
+      deletedCount: 0,
+      message: 'No se seleccionaron registros de prueba válidos para eliminar.',
+    };
+  }
+
+  const cfg = getSavedSupabaseConfig();
+  if (!isSupabaseConfigured(cfg)) {
+    return {
+      ok: false,
+      deletedCount: 0,
+      message: 'Supabase no está configurado.',
+    };
+  }
+
+  const client = createSupabaseInstance(cfg);
+  if (!client) {
+    return {
+      ok: false,
+      deletedCount: 0,
+      message: 'No se pudo inicializar el cliente Supabase.',
+    };
+  }
+
+  try {
+    if (safeEjecuciones.length > 0) {
+      const { error } = await client
+        .from('demac_lila_ejecuciones')
+        .delete()
+        .in('id', safeEjecuciones);
+      if (error) {
+        return {
+          ok: false,
+          deletedCount: 0,
+          message: formatSupabaseError(error, 'eliminar ejecuciones LILA de prueba'),
+        };
+      }
+    }
+
+    if (safeEstandares.length > 0) {
+      const { error } = await client
+        .from('demac_lila_estandares')
+        .delete()
+        .in('id', safeEstandares);
+      if (error) {
+        return {
+          ok: false,
+          deletedCount: 0,
+          message: formatSupabaseError(error, 'eliminar estándares LILA de prueba'),
+        };
+      }
+    }
+
+    if (safeMejoras.length > 0) {
+      const { error } = await client.from('demac_mejoras').delete().in('id', safeMejoras);
+      if (error) {
+        return {
+          ok: false,
+          deletedCount: 0,
+          message: formatSupabaseError(error, 'eliminar mejoras de prueba'),
+        };
+      }
+    }
+
+    if (safeTarjetas.length > 0) {
+      const { error } = await client.from('demac_tarjetas').delete().in('id', safeTarjetas);
+      if (error) {
+        return {
+          ok: false,
+          deletedCount: 0,
+          message: formatSupabaseError(error, 'eliminar tarjetas de prueba'),
+        };
+      }
+    }
+
+    return { ok: true, deletedCount: totalCount };
+  } catch (err) {
+    return {
+      ok: false,
+      deletedCount: 0,
+      message:
+        err instanceof Error
+          ? `Error de red al eliminar registros de prueba en Supabase: ${err.message}`
+          : 'Error de red al eliminar registros de prueba en Supabase.',
+    };
+  }
+}
 export async function uploadDemacPhoto(
   blob: Blob,
   dataUrl: string,

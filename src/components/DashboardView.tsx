@@ -181,33 +181,38 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* Portada corporativa verde – Mantenimiento Autónomo Ariztía */}
       <section className="relative bg-[#14532D] text-white rounded-xl overflow-hidden border border-[#0F3D22]">
         <div className="h-1.5 w-full bg-[#22C55E]" />
-        <div className="px-6 pt-7 pb-5 sm:px-10 sm:pt-9 sm:pb-6">
-          <div className="flex flex-col md:flex-row items-center md:items-center text-center md:text-left gap-6 md:gap-8">
-            <div className="flex flex-col items-center shrink-0">
-              <div className="bg-white rounded-lg px-5 py-2.5 shadow-sm inline-flex items-center justify-center">
-                <img
-                  src="/assets/aistudio/image_fe48648e.png"
-                  alt="Ariztía"
-                  className="h-12 sm:h-14 w-auto object-contain"
-                />
-              </div>
-              <p className="mt-2.5 text-[11px] sm:text-xs font-bold tracking-[0.18em] text-emerald-100 uppercase">
-                FÁBRICA DE ALIMENTOS
-              </p>
-            </div>
-
-            <div className="md:border-l md:border-white/20 md:pl-8 min-w-0">
-              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                MANTENIMIENTO AUTÓNOMO
-              </h1>
-              <p className="mt-2 text-sm sm:text-base font-medium text-emerald-100">
-                Pequeñas acciones, grandes mejoras
-              </p>
-            </div>
+        <div className="px-5 pt-4 pb-4 sm:px-8 sm:pt-5 sm:pb-5">
+          <div className="flex justify-end mb-2 sm:mb-1">
+            <p className="text-[11px] sm:text-xs font-medium tracking-wide text-emerald-100/90 text-right">
+              Pequeñas acciones, grandes mejoras
+            </p>
           </div>
 
-          <div className="mt-5 flex justify-end">
-            <p className="text-[11px] font-normal text-emerald-200/80">
+          <div className="flex flex-col items-center text-center">
+            <p className="text-[11px] sm:text-xs font-bold tracking-[0.22em] text-emerald-200 uppercase">
+              FÁBRICA DE ALIMENTOS
+            </p>
+
+            <img
+              src="/assets/aistudio/ariztia_logo_transparent.png"
+              alt="Ariztía"
+              className="mt-3 h-14 sm:h-16 w-auto object-contain"
+            />
+
+            <h1 className="mt-4 text-xl sm:text-2xl font-bold tracking-tight text-white">
+              MANTENIMIENTO AUTÓNOMO
+            </h1>
+
+            <div className="w-12 h-0.5 bg-[#22C55E]/80 my-2.5 rounded-full" />
+
+            <p className="max-w-2xl text-xs sm:text-sm font-medium text-emerald-100 leading-relaxed">
+              Producción cuida la máquina en el día a día y mantención la potencia para el futuro:
+              juntos evitan que se detenga.
+            </p>
+          </div>
+
+          <div className="mt-4 flex justify-end">
+            <p className="text-[11px] font-normal text-emerald-200/75">
               Elaborado por Shanaya Rengel
             </p>
           </div>

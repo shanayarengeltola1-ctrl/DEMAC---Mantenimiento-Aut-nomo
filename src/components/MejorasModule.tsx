@@ -1,19 +1,22 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Search, Pencil, Trash2, X, CheckCircle2, Eye } from 'lucide-react';
+import { Plus, Search, Pencil, Trash2, X, CheckCircle2, Eye, AlertCircle } from 'lucide-react';
 import { DemacDatabase, MejoraDemac, MejoraEstado } from '../types/demac';
-import { generateId, generateSequentialCode } from '../utils/codeGenerator';
+import { generateId, generateSequentialCode, isTestRecordId } from '../utils/codeGenerator';
 import { PhotoField } from './PhotoField';
+import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 
 interface MejorasModuleProps {
   db: DemacDatabase;
-  onSaveMejora: (mejora: MejoraDemac) => void;
-  onDeleteMejora: (id: string) => void;
+  testMode?: boolean;
+  onSaveMejora: (mejora: MejoraDemac) => Promise<{ ok: boolean; error?: string }> | void;
+  onDeleteMejora: (id: string) => Promise<{ ok: boolean; error?: string }> | void;
 }
 
 const ESTADOS_MEJORA: MejoraEstado[] = ['Planificada', 'En Ejecución', 'Validada', 'Estandarizada'];
 
 export const MejorasModule: React.FC<MejorasModuleProps> = ({
   db,
+  testMode = false,
   onSaveMejora,
   onDeleteMejora,
 }) => {
@@ -21,7 +24,12 @@ export const MejorasModule: React.FC<MejorasModuleProps> = ({
   const [filterEstado, setFilterEstado] = useState<'ALL' | MejoraEstado>('ALL');
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [formError, setFormError] = useState('');
+  const [saving, setSaving] = useState(false);
   const [detailItem, setDetailItem] = useState<MejoraDemac | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<MejoraDemac | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   // Form state
   const [codigo, setCodigo] = useState('');
@@ -49,6 +57,7 @@ export const MejorasModule: React.FC<MejorasModuleProps> = ({
     const today = new Date().toISOString().slice(0, 10);
 
     setEditingId(null);
+    setFormError('');
     setCodigo(nextCode);
     setTitulo('');
     setTarjetaRelacionadaId('');
@@ -70,6 +79,7 @@ export const MejorasModule: React.FC<MejorasModuleProps> = ({
 
   const openEditForm = (m: MejoraDemac) => {
     setEditingId(m.id);
+    setFormError('');
     setCodigo(m.codigo);
     setTitulo(m.titulo);
     setTarjetaRelacionadaId(m.tarjetaRelacionadaId || '');
@@ -89,37 +99,58 @@ export const MejorasModule: React.FC<MejorasModuleProps> = ({
     setFormOpen(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
+    setFormError('');
+
+    const duplicate = db.mejoras.some(
+      (m) => m.id !== editingId && m.codigo.trim().toLowerCase() === codigo.trim().toLowerCase()
+    );
+    if (duplicate) {
+      setFormError(`Ya existe una mejora registrada con el código ${codigo}.`);
+      return;
+    }
+
     const matchedArea = db.areas.find(
       (a) => a.nombre.trim().toLowerCase() === area.trim().toLowerCase()
     );
     const matchedEq = db.equipos.find(
       (eq) => eq.nombre.trim().toLowerCase() === equipo.trim().toLowerCase()
     );
-    onSaveMejora({
-      id: editingId || generateId('mej'),
-      codigo,
-      titulo: titulo.trim(),
-      tarjetaRelacionadaId: tarjetaRelacionadaId || undefined,
-      areaId: matchedArea?.id,
-      equipoId: matchedEq?.id,
-      area: area.trim(),
-      equipo: equipo.trim(),
-      descripcionProblema: descripcionProblema.trim(),
-      solucionImplementada: solucionImplementada.trim(),
-      ahorroTiempoMin: Number(ahorroTiempoMin) || 0,
-      ahorroCostoMensual: Number(ahorroCostoMensual) || 0,
-      responsable: responsable.trim(),
-      estado,
-      progreso: Number(progreso) || 0,
-      fechaInicio,
-      fechaObjetivo,
-      fotoAntes,
-      fotoDespues,
-      actualizadoEn: new Date().toISOString(),
-    });
-    setFormOpen(false);
+
+    setSaving(true);
+    try {
+      const res = await onSaveMejora({
+        id: editingId || generateId('mej', testMode),
+        codigo,
+        titulo: titulo.trim(),
+        tarjetaRelacionadaId: tarjetaRelacionadaId || undefined,
+        areaId: matchedArea?.id,
+        equipoId: matchedEq?.id,
+        area: area.trim(),
+        equipo: equipo.trim(),
+        descripcionProblema: descripcionProblema.trim(),
+        solucionImplementada: solucionImplementada.trim(),
+        ahorroTiempoMin: Number(ahorroTiempoMin) || 0,
+        ahorroCostoMensual: Number(ahorroCostoMensual) || 0,
+        responsable: responsable.trim(),
+        estado,
+        progreso: Number(progreso) || 0,
+        fechaInicio,
+        fechaObjetivo,
+        fotoAntes,
+        fotoDespues,
+        actualizadoEn: new Date().toISOString(),
+      });
+      if (res && !res.ok) {
+        setFormError(res.error || 'No se pudo guardar la mejora en Supabase.');
+        return;
+      }
+      setFormOpen(false);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const filtered = useMemo(() => {
@@ -233,7 +264,14 @@ export const MejorasModule: React.FC<MejorasModuleProps> = ({
               {filtered.map((m) => (
                 <tr key={m.id} className="hover:bg-slate-50">
                   <td className="py-3 px-4 font-mono tabular-nums font-bold text-[#14532D] whitespace-nowrap">
-                    {m.codigo}
+                    <div className="flex items-center gap-1.5">
+                      <span>{m.codigo}</span>
+                      {isTestRecordId(m.id) && (
+                        <span className="px-1.5 py-0.5 text-[10px] font-sans font-bold uppercase tracking-wide rounded bg-amber-100 text-amber-800 border border-amber-200">
+                          Prueba
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="py-3 px-4">
                     <p className="text-xs font-bold text-slate-900">{m.titulo}</p>
@@ -276,30 +314,36 @@ export const MejorasModule: React.FC<MejorasModuleProps> = ({
                     </span>
                   </td>
                   <td className="py-3 px-4 text-right whitespace-nowrap">
-                    <div className="inline-flex items-center gap-1">
+                    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                       <button
                         type="button"
                         onClick={() => setDetailItem(m)}
                         aria-label={`Ver ${m.codigo}`}
-                        className="p-1.5 rounded-md text-slate-600 hover:text-[#14532D] hover:bg-slate-100 cursor-pointer"
+                        className="px-2.5 py-1.5 rounded-md border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:text-[#14532D] hover:border-[#14532D]/40 hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer"
                       >
-                        <Eye className="w-4 h-4" />
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Ver</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => openEditForm(m)}
                         aria-label={`Editar ${m.codigo}`}
-                        className="p-1.5 rounded-md text-slate-600 hover:text-[#14532D] hover:bg-slate-100 cursor-pointer"
+                        className="px-2.5 py-1.5 rounded-md border border-emerald-200 bg-emerald-50 text-xs font-semibold text-[#14532D] hover:bg-emerald-100 inline-flex items-center gap-1 cursor-pointer"
                       >
-                        <Pencil className="w-4 h-4" />
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Editar</span>
                       </button>
                       <button
                         type="button"
-                        onClick={() => onDeleteMejora(m.id)}
+                        onClick={() => {
+                          setDeleteError('');
+                          setDeleteTarget(m);
+                        }}
                         aria-label={`Eliminar ${m.codigo}`}
-                        className="p-1.5 rounded-md text-slate-600 hover:text-red-700 hover:bg-red-50 cursor-pointer"
+                        className="px-2.5 py-1.5 rounded-md border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1 cursor-pointer"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Eliminar</span>
                       </button>
                     </div>
                   </td>
@@ -566,20 +610,29 @@ export const MejorasModule: React.FC<MejorasModuleProps> = ({
                 />
               </div>
 
+              {formError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{formError}</span>
+                </div>
+              )}
+
               <div className="pt-4 border-t border-slate-200 flex justify-end gap-2.5">
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => setFormOpen(false)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 text-xs font-semibold text-white bg-[#15803D] hover:bg-[#166534] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  disabled={saving}
+                  className="px-5 py-2 text-xs font-semibold text-white bg-[#15803D] hover:bg-[#166534] rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>Guardar mejora</span>
+                  <span>{saving ? 'Guardando...' : 'Guardar mejora'}</span>
                 </button>
               </div>
             </form>
@@ -682,10 +735,66 @@ export const MejorasModule: React.FC<MejorasModuleProps> = ({
                   )}
                 </div>
               </div>
+              <div className="pt-3 border-t border-slate-200 flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const item = detailItem;
+                    setDetailItem(null);
+                    openEditForm(item);
+                  }}
+                  className="px-4 py-2 text-xs font-bold text-white bg-[#14532D] hover:bg-[#0F3D22] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Editar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const item = detailItem;
+                    setDetailItem(null);
+                    setDeleteError('');
+                    setDeleteTarget(item);
+                  }}
+                  className="px-4 py-2 text-xs font-bold text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Eliminar</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
       )}
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        title="Confirmar eliminación de mejora"
+        itemLabel={deleteTarget ? `${deleteTarget.codigo} · ${deleteTarget.titulo}` : undefined}
+        message="¿Estás seguro de que deseas eliminar este registro? Esta acción no se puede deshacer."
+        deleting={deleting}
+        error={deleteError}
+        confirmLabel="Eliminar mejora"
+        onCancel={() => {
+          setDeleteError('');
+          setDeleteTarget(null);
+        }}
+        onConfirm={async () => {
+          if (!deleteTarget) return;
+          setDeleting(true);
+          setDeleteError('');
+          try {
+            const res = await onDeleteMejora(deleteTarget.id);
+            if (res && !res.ok) {
+              setDeleteError(res.error || 'No se pudo eliminar la mejora en Supabase.');
+              return;
+            }
+            setDeleteTarget(null);
+          } finally {
+            setDeleting(false);
+          }
+        }}
+      />
     </div>
   );
 };

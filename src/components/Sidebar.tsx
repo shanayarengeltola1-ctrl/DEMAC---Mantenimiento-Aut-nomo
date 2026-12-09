@@ -10,8 +10,9 @@ import {
   FileSpreadsheet,
   Database,
   X,
+  RefreshCw,
+  FlaskConical,
 } from 'lucide-react';
-import { RefreshCw } from 'lucide-react';
 import { ModuleKey, StorageMode } from '../types/demac';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -24,6 +25,9 @@ interface SidebarProps {
   loadingDb?: boolean;
   onRefreshDb?: () => void;
   onOpenSettings: () => void;
+  testMode?: boolean;
+  testRecordsCount?: number;
+  onOpenTestAdmin: () => void;
 }
 
 const NAV_ITEMS: {
@@ -50,6 +54,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   loadingDb,
   onRefreshDb,
   onOpenSettings,
+  testMode = false,
+  testRecordsCount = 0,
+  onOpenTestAdmin,
 }) => {
   const sidebarBody = (
     <div className="h-full flex flex-col bg-[#14532D] text-white select-none">
@@ -123,6 +130,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loadingDb ? 'animate-spin' : ''}`} />
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={() => {
+            onOpenTestAdmin();
+            onCloseMobile();
+          }}
+          className={`w-full px-3 py-2 rounded-lg border transition-colors flex items-center justify-between gap-2 text-xs text-white cursor-pointer ${
+            testMode
+              ? 'bg-amber-600 hover:bg-amber-700 border-amber-400/60'
+              : 'bg-[#166534] hover:bg-[#15803D] border-white/15'
+          }`}
+        >
+          <span className="inline-flex items-center gap-2 min-w-0 font-semibold">
+            <FlaskConical className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Administrar registros de prueba</span>
+          </span>
+          {(testMode || testRecordsCount > 0) && (
+            <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-white/20 text-white tabular-nums shrink-0">
+              {testRecordsCount > 0 ? testRecordsCount : 'ON'}
+            </span>
+          )}
+        </button>
 
         <button
           type="button"

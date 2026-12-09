@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
-import { Menu, Database, AlertTriangle, RefreshCw, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Menu, Database, AlertTriangle, RefreshCw, X, FlaskConical } from 'lucide-react';
 import {
   AreaPlanta,
   DemacDatabase,
@@ -21,6 +21,7 @@ import {
   clearLocalDatabase,
   CloudWriteResult,
   deleteRecordFromSupabase,
+  deleteTestRecordsBatchFromSupabase,
   loadDatabase,
   loadLocalDatabase,
   saveAreaToSupabase,
@@ -30,7 +31,9 @@ import {
   saveLocalDatabase,
   saveMejoraToSupabase,
   saveTarjetaToSupabase,
+  TestRecordsBatchDeletePayload,
 } from './services/storageService';
+import { isTestRecordId } from './utils/codeGenerator';
 import { exportDatabaseToExcel } from './utils/exportUtils';
 import { Sidebar } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
@@ -40,6 +43,7 @@ import { LilaModule } from './components/LilaModule';
 import { AreasEquiposModule } from './components/AreasEquiposModule';
 import { InformesModule } from './components/InformesModule';
 import { SupabaseConfigModal } from './components/SupabaseConfigModal';
+import { TestRecordsAdminModal } from './components/TestRecordsAdminModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 
 const MODULE_LABELS: Record<ModuleKey, string> = {
@@ -58,16 +62,44 @@ export interface CrudActionResult {
   error?: string;
 }
 
+const TEST_MODE_STORAGE_KEY = 'demac_ariztia_test_mode_v1';
+
 export default function App() {
   const [activeModule, setActiveModule] = useState<ModuleKey>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [testAdminOpen, setTestAdminOpen] = useState(false);
+  const [testMode, setTestMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(TEST_MODE_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
 
   const [db, setDb] = useState<DemacDatabase>(() => loadLocalDatabase());
   const [storageMode, setStorageMode] = useState<StorageMode>('local');
   const [cloudNotice, setCloudNotice] = useState<string | null>(null);
   const [loadingDb, setLoadingDb] = useState(true);
   const [preOpenCardTipo, setPreOpenCardTipo] = useState<TarjetaTipo | null>(null);
+
+  const handleToggleTestMode = useCallback((enabled: boolean) => {
+    setTestMode(enabled);
+    try {
+      localStorage.setItem(TEST_MODE_STORAGE_KEY, String(enabled));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const testRecordsCount = useMemo(() => {
+    return (
+      db.tarjetas.filter((t) => isTestRecordId(t.id)).length +
+      db.mejoras.filter((m) => isTestRecordId(m.id)).length +
+      db.estandaresLila.filter((e) => isTestRecordId(e.id)).length +
+      db.ejecucionesLila.filter((ej) => isTestRecordId(ej.id)).length
+    );
+  }, [db]);
 
   const refreshDatabase = useCallback(async () => {
     setLoadingDb(true);
@@ -137,8 +169,8 @@ export default function App() {
     );
   };
 
-  const handleSaveMejora = async (mejora: MejoraDemac): Promise<void> => {
-    await executeCloudWrite(
+  const handleSaveMejora = async (mejora: MejoraDemac): Promise<CrudActionResult> => {
+    return executeCloudWrite(
       () => saveMejoraToSupabase(mejora),
       (prev) => {
         const exists = prev.mejoras.some((m) => m.id === mejora.id);
@@ -152,8 +184,8 @@ export default function App() {
     );
   };
 
-  const handleDeleteMejora = async (id: string): Promise<void> => {
-    await executeCloudWrite(
+  const handleDeleteMejora = async (id: string): Promise<CrudActionResult> => {
+    return executeCloudWrite(
       () => deleteRecordFromSupabase('demac_mejoras', id),
       (prev) => ({
         ...prev,
@@ -162,8 +194,8 @@ export default function App() {
     );
   };
 
-  const handleSaveEstandar = async (estandar: EstandarLila): Promise<void> => {
-    await executeCloudWrite(
+  const handleSaveEstandar = async (estandar: EstandarLila): Promise<CrudActionResult> => {
+    return executeCloudWrite(
       () => saveEstandarLilaToSupabase(estandar),
       (prev) => {
         const exists = prev.estandaresLila.some((e) => e.id === estandar.id);
@@ -177,8 +209,8 @@ export default function App() {
     );
   };
 
-  const handleDeleteEstandar = async (id: string): Promise<void> => {
-    await executeCloudWrite(
+  const handleDeleteEstandar = async (id: string): Promise<CrudActionResult> => {
+    return executeCloudWrite(
       () => deleteRecordFromSupabase('demac_lila_estandares', id),
       (prev) => ({
         ...prev,
@@ -187,8 +219,8 @@ export default function App() {
     );
   };
 
-  const handleSaveEjecucion = async (ejecucion: RegistroEjecucionLila): Promise<void> => {
-    await executeCloudWrite(
+  const handleSaveEjecucion = async (ejecucion: RegistroEjecucionLila): Promise<CrudActionResult> => {
+    return executeCloudWrite(
       () => saveEjecucionLilaToSupabase(ejecucion),
       (prev) => {
         const exists = prev.ejecucionesLila.some((ej) => ej.id === ejecucion.id);
@@ -200,6 +232,61 @@ export default function App() {
         };
       }
     );
+  };
+
+  const handleDeleteEjecucion = async (id: string): Promise<CrudActionResult> => {
+    return executeCloudWrite(
+      () => deleteRecordFromSupabase('demac_lila_ejecuciones', id),
+      (prev) => ({
+        ...prev,
+        ejecucionesLila: prev.ejecucionesLila.filter((ej) => ej.id !== id),
+      })
+    );
+  };
+
+  const handleDeleteTestRecordsBatch = async (
+    payload: TestRecordsBatchDeletePayload
+  ): Promise<{ ok: boolean; deletedCount?: number; error?: string }> => {
+    const safeTarjetas = payload.tarjetas.filter((id) => isTestRecordId(id));
+    const safeMejoras = payload.mejoras.filter((id) => isTestRecordId(id));
+    const safeEstandares = payload.estandaresLila.filter((id) => isTestRecordId(id));
+    const safeEjecuciones = payload.ejecucionesLila.filter((id) => isTestRecordId(id));
+    const total =
+      safeTarjetas.length + safeMejoras.length + safeEstandares.length + safeEjecuciones.length;
+
+    if (total === 0) {
+      return { ok: false, error: 'No hay registros de prueba seleccionados para eliminar.' };
+    }
+
+    if (storageMode === 'supabase') {
+      const res = await deleteTestRecordsBatchFromSupabase({
+        tarjetas: safeTarjetas,
+        mejoras: safeMejoras,
+        estandaresLila: safeEstandares,
+        ejecucionesLila: safeEjecuciones,
+      });
+      if (!res.ok) {
+        const msg = res.message || 'No se pudieron eliminar los registros de prueba en Supabase.';
+        setCloudNotice(msg);
+        return { ok: false, error: msg };
+      }
+      setCloudNotice(null);
+    }
+
+    const delTarjetas = new Set(safeTarjetas);
+    const delMejoras = new Set(safeMejoras);
+    const delEstandares = new Set(safeEstandares);
+    const delEjecuciones = new Set(safeEjecuciones);
+
+    applyLocalDbUpdate((prev) => ({
+      ...prev,
+      tarjetas: prev.tarjetas.filter((t) => !delTarjetas.has(t.id)),
+      mejoras: prev.mejoras.filter((m) => !delMejoras.has(m.id)),
+      estandaresLila: prev.estandaresLila.filter((e) => !delEstandares.has(e.id)),
+      ejecucionesLila: prev.ejecucionesLila.filter((ej) => !delEjecuciones.has(ej.id)),
+    }));
+
+    return { ok: true, deletedCount: total };
   };
 
   const handleSaveArea = async (area: AreaPlanta): Promise<void> => {
@@ -268,6 +355,9 @@ export default function App() {
         loadingDb={loadingDb}
         onRefreshDb={() => void refreshDatabase()}
         onOpenSettings={() => setSettingsOpen(true)}
+        testMode={testMode}
+        testRecordsCount={testRecordsCount}
+        onOpenTestAdmin={() => setTestAdminOpen(true)}
       />
 
       <div className="lg:pl-64 flex flex-col min-h-screen bg-white">
@@ -354,6 +444,34 @@ export default function App() {
           </div>
         )}
 
+        {/* Aviso activo cuando el Modo de Pruebas está encendido */}
+        {testMode && (
+          <div className="bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-amber-950 no-print">
+            <div className="flex items-center gap-2">
+              <FlaskConical className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>
+                <strong>Modo de pruebas activado:</strong> los nuevos registros que crees se identificarán como registros de prueba ({testRecordsCount} en total) sin afectar los datos reales.
+              </span>
+            </div>
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => setTestAdminOpen(true)}
+                className="font-semibold text-[#14532D] underline hover:text-emerald-900 cursor-pointer"
+              >
+                Administrar registros de prueba
+              </button>
+              <button
+                type="button"
+                onClick={() => handleToggleTestMode(false)}
+                className="font-semibold text-amber-900 underline hover:text-amber-950 cursor-pointer"
+              >
+                Desactivar
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Contenido principal */}
         <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
           {loadingDb ? (
@@ -376,6 +494,7 @@ export default function App() {
                   key="LDA"
                   mode="LDA"
                   db={db}
+                  testMode={testMode}
                   preOpenCreateTipo={preOpenCardTipo}
                   onClearPreOpen={() => setPreOpenCardTipo(null)}
                   onSaveTarjeta={handleSaveTarjeta}
@@ -387,6 +506,7 @@ export default function App() {
                   key="FDC"
                   mode="FDC"
                   db={db}
+                  testMode={testMode}
                   preOpenCreateTipo={preOpenCardTipo}
                   onClearPreOpen={() => setPreOpenCardTipo(null)}
                   onSaveTarjeta={handleSaveTarjeta}
@@ -398,6 +518,7 @@ export default function App() {
                   key="ALL"
                   mode="ALL"
                   db={db}
+                  testMode={testMode}
                   preOpenCreateTipo={preOpenCardTipo}
                   onClearPreOpen={() => setPreOpenCardTipo(null)}
                   onSaveTarjeta={handleSaveTarjeta}
@@ -407,6 +528,7 @@ export default function App() {
               {activeModule === 'mejoras' && (
                 <MejorasModule
                   db={db}
+                  testMode={testMode}
                   onSaveMejora={handleSaveMejora}
                   onDeleteMejora={handleDeleteMejora}
                 />
@@ -414,9 +536,11 @@ export default function App() {
               {activeModule === 'lila' && (
                 <LilaModule
                   db={db}
+                  testMode={testMode}
                   onSaveEstandar={handleSaveEstandar}
                   onDeleteEstandar={handleDeleteEstandar}
                   onSaveEjecucion={handleSaveEjecucion}
+                  onDeleteEjecucion={handleDeleteEjecucion}
                 />
               )}
               {activeModule === 'areas-equipos' && (
@@ -448,6 +572,16 @@ export default function App() {
             setDb(fresh);
           }
         }}
+      />
+
+      <TestRecordsAdminModal
+        open={testAdminOpen}
+        db={db}
+        storageMode={storageMode}
+        testMode={testMode}
+        onToggleTestMode={handleToggleTestMode}
+        onClose={() => setTestAdminOpen(false)}
+        onDeleteTestRecords={handleDeleteTestRecordsBatch}
       />
 
       <OfflineIndicator />
