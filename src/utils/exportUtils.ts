@@ -4,8 +4,10 @@ import { ECRS_OPTIONS, getEcrsCardSummary, normalizeEcrsAnalysis } from '../comp
 import { getLilaShortBadges, normalizeTarjetaLila } from '../components/TarjetaLilaSection';
 import { normalizeEpp } from '../components/TarjetaEppHerramientasSection';
 import {
-  FUENTES_CONTAMINACION,
-  getFuenteContaminacionCategoria,
+  FDC_LILA_OPCIONES,
+  getFdcCardLilaCategorias,
+  getFdcCardLilaDisplayList,
+  getFdcCardLilaSummaryText,
 } from './fuentesContaminacion';
 
 function getLookupMaps(db: DemacDatabase) {
@@ -37,11 +39,9 @@ export function exportDatabaseToExcel(
     { Indicador: 'Total Tarjetas Registradas', Valor: totalTarjetas },
     { Indicador: 'Tarjetas LDA (Lugares de Difícil Acceso)', Valor: totalLda },
     { Indicador: 'Tarjetas FDC (Fuentes de Contaminación)', Valor: totalFdc },
-    ...FUENTES_CONTAMINACION.map((fuente) => ({
-      Indicador: `FDC – ${fuente}`,
-      Valor: fdcTarjetas.filter(
-        (t) => getFuenteContaminacionCategoria(t.tipoContaminacion) === fuente
-      ).length,
+    ...FDC_LILA_OPCIONES.map((opcion) => ({
+      Indicador: `FDC LILA – ${opcion}`,
+      Valor: fdcTarjetas.filter((t) => getFdcCardLilaCategorias(t).includes(opcion)).length,
     })),
     { Indicador: 'Tarjetas Pendientes', Valor: pendientes },
     { Indicador: 'Tarjetas En Proceso', Valor: enProceso },
@@ -58,6 +58,7 @@ export function exportDatabaseToExcel(
   const tarjetasRows = db.tarjetas.map((t) => {
     const ecrsSum = getEcrsCardSummary(t.ecrs);
     const lilaBadges = getLilaShortBadges(t.lila);
+    const fdcLilaSummary = t.tipo === 'FDC' ? getFdcCardLilaSummaryText(t) : '';
     const epp = normalizeEpp(t.epp);
     const hmCount = (t.herramientasMateriales || []).filter((i) => i.nombre.trim()).length;
 
@@ -71,10 +72,11 @@ export function exportDatabaseToExcel(
       Ubicación:
         t.ubicacion ||
         (t.tipo === 'LDA' ? t.lugarDificilAcceso || '' : t.ubicacionFuente || ''),
-      'Fuente de contaminación': t.tipo === 'FDC' ? t.tipoContaminacion || '' : '',
+      'Actividades LILA (FDC)': fdcLilaSummary,
       'Detalle LDA': t.tipo === 'LDA' ? t.actividadDificultad || '' : '',
       Descripción: t.descripcion,
-      'LILA Integrado': lilaBadges.join(', '),
+      'LILA Integrado':
+        t.tipo === 'FDC' ? fdcLilaSummary || lilaBadges.join(', ') : lilaBadges.join(', '),
       'EPP Requerido': [
         ...epp.seleccionados,
         epp.otrosEpp ? `Otros: ${epp.otrosEpp}` : '',
@@ -190,9 +192,6 @@ export function exportSingleTarjetaToExcel(t: TarjetaDemac): void {
         t.ubicacion ||
         (t.tipo === 'LDA' ? t.lugarDificilAcceso || '-' : t.ubicacionFuente || '-'),
     },
-    ...(t.tipo === 'FDC'
-      ? [{ Campo: 'Fuente de contaminación', Valor: t.tipoContaminacion || '-' }]
-      : []),
     { Campo: 'Descripción del Problema', Valor: t.descripcion },
     {
       Campo: 'EPP Requerido',
@@ -221,6 +220,20 @@ export function exportSingleTarjetaToExcel(t: TarjetaDemac): void {
   ];
 
   const lilaRows: Record<string, string>[] = [];
+  if (t.tipo === 'FDC') {
+    getFdcCardLilaDisplayList(t).forEach((item) =>
+      lilaRows.push({
+        Apartado: '02 · Actividades LILA Integradas (FDC)',
+        Elemento_Actividad: item,
+        Punto_Lugar: t.ubicacion || t.ubicacionFuente || '-',
+        Procedimiento_Condición: '-',
+        Herramientas: '-',
+        Materiales_Lubricante: '-',
+        Frecuencia: '-',
+        Tiempo_Cantidad: '-',
+      })
+    );
+  }
   lila.limpieza.forEach((l) =>
     lilaRows.push({
       Apartado: 'L – Limpieza',
@@ -336,7 +349,7 @@ export function exportTarjetasToCsv(
     'Línea',
     'Equipo',
     'Ubicación',
-    'Fuente de contaminación',
+    'Actividades LILA (FDC)',
     'Descripción',
     'LILA Integrado',
     'EPP Requerido',
@@ -354,6 +367,7 @@ export function exportTarjetasToCsv(
   const rows = db.tarjetas.map((t) => {
     const ecrsSum = getEcrsCardSummary(t.ecrs);
     const lilaBadges = getLilaShortBadges(t.lila);
+    const fdcLilaSummary = t.tipo === 'FDC' ? getFdcCardLilaSummaryText(t) : '';
     const epp = normalizeEpp(t.epp);
     const hmCount = (t.herramientasMateriales || []).filter((i) => i.nombre.trim()).length;
 
@@ -365,9 +379,9 @@ export function exportTarjetasToCsv(
       t.linea || '',
       t.equipo || (t.equipoId ? equipoMap.get(t.equipoId) : '') || '',
       t.ubicacion || (t.tipo === 'LDA' ? t.lugarDificilAcceso || '' : t.ubicacionFuente || ''),
-      t.tipo === 'FDC' ? t.tipoContaminacion || '' : '',
+      fdcLilaSummary,
       t.descripcion,
-      lilaBadges.join(', '),
+      t.tipo === 'FDC' ? fdcLilaSummary || lilaBadges.join(', ') : lilaBadges.join(', '),
       [...epp.seleccionados, epp.otrosEpp ? `Otros: ${epp.otrosEpp}` : '']
         .filter(Boolean)
         .join(', '),

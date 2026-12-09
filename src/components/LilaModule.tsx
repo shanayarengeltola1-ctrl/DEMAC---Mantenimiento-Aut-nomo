@@ -18,6 +18,7 @@ import {
   TurnoPlanta,
 } from '../types/demac';
 import { generateId, generateSequentialCode, isTestRecordId } from '../utils/codeGenerator';
+import { getFdcCardLilaDisplayList } from '../utils/fuentesContaminacion';
 import { normalizeTarjetaLila } from './TarjetaLilaSection';
 import { normalizeEpp } from './TarjetaEppHerramientasSection';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
@@ -303,7 +304,7 @@ export const LilaModule: React.FC<LilaModuleProps> = ({
       tipoTarjeta: 'LDA' | 'FDC';
       area: string;
       equipo: string;
-      pilar: CategoriaLila;
+      pilar: string;
       actividad: string;
       punto: string;
       detalle: string;
@@ -320,6 +321,24 @@ export const LilaModule: React.FC<LilaModuleProps> = ({
       ]
         .filter(Boolean)
         .join(', ');
+
+      if (t.tipo === 'FDC') {
+        getFdcCardLilaDisplayList(t).forEach((act, i) =>
+          rows.push({
+            key: `${t.id}_fdc_lila_${i}`,
+            codigoTarjeta: t.codigo,
+            tipoTarjeta: t.tipo,
+            area: t.area || '-',
+            equipo: t.equipo || '-',
+            pilar: 'LILA FDC',
+            actividad: act,
+            punto: t.ubicacion || t.ubicacionFuente || '-',
+            detalle: t.descripcion || '-',
+            frecuencia: '-',
+            epp: eppText || '-',
+          })
+        );
+      }
 
       nl.limpieza.forEach((l, i) =>
         rows.push({

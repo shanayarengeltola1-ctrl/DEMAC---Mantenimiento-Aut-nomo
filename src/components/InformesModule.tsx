@@ -3,8 +3,9 @@ import { FileSpreadsheet, Download, Printer, CheckCircle2 } from 'lucide-react';
 import { DemacDatabase, TarjetaEstado, TarjetaTipo } from '../types/demac';
 import { exportDatabaseToExcel, exportTarjetasToCsv } from '../utils/exportUtils';
 import {
-  FUENTES_CONTAMINACION,
-  getFuenteContaminacionCategoria,
+  FDC_LILA_OPCIONES,
+  getFdcCardLilaCategorias,
+  getFdcCardLilaSummaryText,
 } from '../utils/fuentesContaminacion';
 
 interface InformesModuleProps {
@@ -62,12 +63,11 @@ export const InformesModule: React.FC<InformesModuleProps> = ({ db }) => {
     };
   }, [db, filterArea, filterTipo, filterEstado, fechaDesde, fechaHasta]);
 
-  const fdcByFuente = useMemo(() => {
+  const fdcByLilaActividad = useMemo(() => {
     const fdcCards = filteredDb.tarjetas.filter((t) => t.tipo === 'FDC');
-    return FUENTES_CONTAMINACION.map((nombre) => ({
+    return FDC_LILA_OPCIONES.map((nombre) => ({
       nombre,
-      count: fdcCards.filter((t) => getFuenteContaminacionCategoria(t.tipoContaminacion) === nombre)
-        .length,
+      count: fdcCards.filter((t) => getFdcCardLilaCategorias(t).includes(nombre)).length,
     }));
   }, [filteredDb.tarjetas]);
 
@@ -242,13 +242,13 @@ export const InformesModule: React.FC<InformesModuleProps> = ({ db }) => {
         </div>
       </div>
 
-      {/* Resumen de Fuentes de Contaminación (FDC) */}
+      {/* Resumen de Actividades LILA en Tarjetas FDC */}
       <div className="bg-slate-50 border border-slate-200 rounded-xl p-4">
         <p className="text-xs font-bold text-[#14532D] uppercase tracking-wide mb-3">
-          Tarjetas FDC por Fuente de Contaminación
+          Actividades LILA en Tarjetas FDC
         </p>
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          {fdcByFuente.map((item) => (
+          {fdcByLilaActividad.map((item) => (
             <div key={item.nombre} className="bg-white border border-slate-200 rounded-lg p-3">
               <p className="text-xs font-semibold text-slate-600">{item.nombre}</p>
               <p className="mt-1 text-xl font-bold text-[#15803D] tabular-nums">{item.count}</p>
@@ -276,7 +276,7 @@ export const InformesModule: React.FC<InformesModuleProps> = ({ db }) => {
                 <th className="py-2.5 px-4">Fecha</th>
                 <th className="py-2.5 px-4">Área</th>
                 <th className="py-2.5 px-4">Equipo</th>
-                <th className="py-2.5 px-4">Fuente de contaminación</th>
+                <th className="py-2.5 px-4">Actividades LILA (FDC)</th>
                 <th className="py-2.5 px-4">Responsable</th>
                 <th className="py-2.5 px-4">Estado</th>
               </tr>
@@ -298,7 +298,7 @@ export const InformesModule: React.FC<InformesModuleProps> = ({ db }) => {
                   <td className="py-2.5 px-4">{t.area || 'Pendiente'}</td>
                   <td className="py-2.5 px-4">{t.equipo || 'Pendiente'}</td>
                   <td className="py-2.5 px-4">
-                    {t.tipo === 'FDC' ? t.tipoContaminacion || '-' : '-'}
+                    {t.tipo === 'FDC' ? getFdcCardLilaSummaryText(t) || '-' : '-'}
                   </td>
                   <td className="py-2.5 px-4">{t.responsable || 'Sin asignar'}</td>
                   <td className="py-2.5 px-4">

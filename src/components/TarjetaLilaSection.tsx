@@ -1,14 +1,21 @@
 import React from 'react';
 import { Check, ClipboardCheck, Plus, Trash2 } from 'lucide-react';
 import {
+  FdcLilaActividadOpcion,
   LilaAjusteActividad,
   LilaApartadoKey,
   LilaInspeccionActividad,
   LilaLimpiezaActividad,
   LilaLubricacionActividad,
   TarjetaLilaData,
+  TarjetaTipo,
 } from '../types/demac';
 import { generateId } from '../utils/codeGenerator';
+import {
+  FDC_LILA_OPCIONES,
+  formatFdcLilaList,
+  parseLegacyFdcTexto,
+} from '../utils/fuentesContaminacion';
 
 export const LILA_APARTADOS: {
   key: LilaApartadoKey;
@@ -110,6 +117,8 @@ export function normalizeTarjetaLila(raw?: TarjetaLilaData): TarjetaLilaData {
     inspeccion: Array.isArray(raw.inspeccion) ? raw.inspeccion : [],
     lubricacion: Array.isArray(raw.lubricacion) ? raw.lubricacion : [],
     ajuste: Array.isArray(raw.ajuste) ? raw.ajuste : [],
+    fdcActividades: Array.isArray(raw.fdcActividades) ? raw.fdcActividades : undefined,
+    fdcOtraActividad: typeof raw.fdcOtraActividad === 'string' ? raw.fdcOtraActividad : undefined,
   };
 }
 
@@ -120,7 +129,9 @@ export function hasLilaContent(lila?: TarjetaLilaData): boolean {
     lila.limpieza.length > 0 ||
     lila.inspeccion.length > 0 ||
     lila.lubricacion.length > 0 ||
-    lila.ajuste.length > 0
+    lila.ajuste.length > 0 ||
+    Boolean(lila.fdcActividades && lila.fdcActividades.length > 0) ||
+    Boolean(lila.fdcOtraActividad && lila.fdcOtraActividad.trim())
   );
 }
 
@@ -770,8 +781,206 @@ export const TarjetaLilaFormSection: React.FC<TarjetaLilaFormSectionProps> = ({
   );
 };
 
-export const TarjetaLilaDetailSection: React.FC<{ lila?: TarjetaLilaData }> = ({ lila }) => {
+interface FdcLilaFormSectionProps {
+  actividades: FdcLilaActividadOpcion[];
+  otraActividad: string;
+  onChange: (actividades: FdcLilaActividadOpcion[], otraActividad: string) => void;
+}
+
+export const FdcLilaFormSection: React.FC<FdcLilaFormSectionProps> = ({
+  actividades,
+  otraActividad,
+  onChange,
+}) => {
+  const isChecked = (op: FdcLilaActividadOpcion) => actividades.includes(op);
+
+  const toggleOption = (op: FdcLilaActividadOpcion) => {
+    const exists = isChecked(op);
+    const nextActividades = exists
+      ? actividades.filter((item) => item !== op)
+      : [...actividades, op];
+    const nextOtra =
+      op === 'Otro' && exists ? '' : otraActividad;
+    onChange(nextActividades, nextOtra);
+  };
+
+  const selectedSummary = formatFdcLilaList(actividades, otraActividad);
+
+  return (
+    <section id="sec-lila" className="pt-4 border-t border-slate-300 space-y-4">
+      <div className="bg-slate-50 border border-slate-300 rounded-xl overflow-hidden">
+        <div className="px-4 py-2.5 bg-[#14532D] text-white flex items-center gap-2">
+          <ClipboardCheck className="w-4 h-4 text-white shrink-0" />
+          <h4 className="text-xs sm:text-sm font-bold tracking-wide uppercase">
+            02 · ACTIVIDADES LILA INTEGRADAS EN LA TARJETA
+          </h4>
+        </div>
+
+        <div className="p-4 space-y-4">
+          <p className="text-xs text-slate-600">
+            Seleccione una o varias opciones según corresponda a las actividades LILA realizadas:
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {FDC_LILA_OPCIONES.map((opcion) => {
+              const active = isChecked(opcion);
+              return (
+                <button
+                  key={opcion}
+                  type="button"
+                  role="checkbox"
+                  aria-checked={active}
+                  onClick={() => toggleOption(opcion)}
+                  className={`p-3 rounded-lg border text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                    active
+                      ? 'bg-[#14532D] text-white border-[#14532D]'
+                      : 'bg-white text-slate-800 border-slate-300 hover:border-[#14532D]'
+                  }`}
+                >
+                  <span className="text-xs font-bold">{opcion}</span>
+                  <span
+                    className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 ${
+                      active
+                        ? 'bg-[#22C55E] border-[#22C55E] text-[#0F3D22]'
+                        : 'border-slate-300 bg-white'
+                    }`}
+                  >
+                    {active && <Check className="w-3 h-3" />}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {isChecked('Otro') && (
+            <div className="max-w-xl">
+              <label
+                htmlFor="demac-fdc-lila-otro"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Especifique la actividad LILA realizada *
+              </label>
+              <input
+                id="demac-fdc-lila-otro"
+                type="text"
+                required
+                value={otraActividad}
+                onChange={(e) => onChange(actividades, e.target.value)}
+                placeholder="Describa cuál es la actividad LILA realizada..."
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:border-[#14532D] focus:outline-none"
+              />
+            </div>
+          )}
+
+          {selectedSummary.length > 0 && (
+            <div className="pt-1 flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="font-semibold text-slate-600">Seleccionadas:</span>
+              {selectedSummary.map((label, idx) => (
+                <span
+                  key={`${label}_${idx}`}
+                  className="px-2 py-0.5 rounded bg-emerald-100 text-[#14532D] font-semibold"
+                >
+                  {label}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+};
+
+export const TarjetaLilaDetailSection: React.FC<{
+  lila?: TarjetaLilaData;
+  tipo?: TarjetaTipo;
+  legacyTipoContaminacion?: string;
+}> = ({ lila, tipo, legacyTipoContaminacion }) => {
   const normalized = normalizeTarjetaLila(lila);
+
+  if (tipo === 'FDC') {
+    const fdcList =
+      normalized.fdcActividades && normalized.fdcActividades.length > 0
+        ? formatFdcLilaList(normalized.fdcActividades, normalized.fdcOtraActividad)
+        : normalized.fdcOtraActividad?.trim()
+          ? [`Otro: ${normalized.fdcOtraActividad.trim()}`]
+          : (() => {
+              const legacy = parseLegacyFdcTexto(legacyTipoContaminacion);
+              return formatFdcLilaList(legacy.actividades, legacy.otraActividad);
+            })();
+
+    const hasLegacyPillars =
+      normalized.limpieza.length > 0 ||
+      normalized.inspeccion.length > 0 ||
+      normalized.lubricacion.length > 0 ||
+      normalized.ajuste.length > 0;
+
+    return (
+      <div className="pt-4 border-t border-slate-200 space-y-3">
+        <p className="text-xs font-bold text-[#14532D] uppercase tracking-wide">
+          02 · ACTIVIDADES LILA INTEGRADAS EN LA TARJETA
+        </p>
+
+        {fdcList.length > 0 ? (
+          <div className="flex flex-wrap gap-2">
+            {fdcList.map((item, idx) => (
+              <span
+                key={`${item}_${idx}`}
+                className="px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-semibold text-[#14532D] inline-flex items-center gap-1.5"
+              >
+                <Check className="w-3.5 h-3.5 text-[#15803D]" />
+                <span>{item}</span>
+              </span>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-slate-500">
+            Sin actividades LILA seleccionadas en esta tarjeta.
+          </p>
+        )}
+
+        {hasLegacyPillars && (
+          <div className="pt-2 space-y-2">
+            {normalized.limpieza.map((l, i) => (
+              <div
+                key={l.id || i}
+                className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 text-xs"
+              >
+                <strong className="text-[#14532D]">L – Limpieza:</strong> {l.actividadLimpieza || '-'}
+              </div>
+            ))}
+            {normalized.inspeccion.map((ins, i) => (
+              <div
+                key={ins.id || i}
+                className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 text-xs"
+              >
+                <strong className="text-[#14532D]">I – Inspección:</strong>{' '}
+                {ins.elementoInspeccionar || '-'}
+              </div>
+            ))}
+            {normalized.lubricacion.map((lub, i) => (
+              <div
+                key={lub.id || i}
+                className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 text-xs"
+              >
+                <strong className="text-[#14532D]">L – Lubricación:</strong>{' '}
+                {lub.equipoComponente || '-'}
+              </div>
+            ))}
+            {normalized.ajuste.map((aj, i) => (
+              <div
+                key={aj.id || i}
+                className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 text-xs"
+              >
+                <strong className="text-[#14532D]">A – Ajuste:</strong> {aj.elementoAjuste || '-'}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   if (!hasLilaContent(normalized)) {
     return (
       <div className="pt-4 border-t border-slate-200">

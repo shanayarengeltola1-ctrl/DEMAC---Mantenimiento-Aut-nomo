@@ -15,8 +15,8 @@ import { DemacDatabase, ModuleKey, TarjetaDemac } from '../types/demac';
 import { getEcrsCardSummary } from './EcrsSection';
 import { getLilaShortBadges, normalizeTarjetaLila } from './TarjetaLilaSection';
 import {
-  FUENTES_CONTAMINACION,
-  getFuenteContaminacionCategoria,
+  FDC_LILA_OPCIONES,
+  getFdcCardLilaCategorias,
 } from '../utils/fuentesContaminacion';
 
 interface DashboardViewProps {
@@ -60,7 +60,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         nl.limpieza.length +
         nl.inspeccion.length +
         nl.lubricacion.length +
-        nl.ajuste.length;
+        nl.ajuste.length +
+        (nl.fdcActividades?.length || 0);
     });
     const lilaTotalRegistradas = lilaEnTarjetas + db.estandaresLila.length;
 
@@ -174,12 +175,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     });
   }, [db.estandaresLila, db.ejecucionesLila, db.tarjetas]);
 
-  const fdcByFuente = useMemo(() => {
+  const fdcByLilaActividad = useMemo(() => {
     const fdcCards = db.tarjetas.filter((t) => t.tipo === 'FDC');
     const totalFdc = fdcCards.length;
-    return FUENTES_CONTAMINACION.map((nombre) => {
-      const count = fdcCards.filter(
-        (t) => getFuenteContaminacionCategoria(t.tipoContaminacion) === nombre
+    return FDC_LILA_OPCIONES.map((nombre) => {
+      const count = fdcCards.filter((t) =>
+        getFdcCardLilaCategorias(t).includes(nombre)
       ).length;
       const pct = totalFdc > 0 ? Math.round((count / totalFdc) * 100) : 0;
       return { nombre, count, pct };
@@ -606,17 +607,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </section>
 
-      {/* Estadísticas FDC por Fuente de Contaminación */}
+      {/* Estadísticas FDC por Actividades LILA */}
       <section className="bg-slate-50 border border-slate-200 rounded-xl p-5 sm:p-6">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-4 border-b border-slate-200">
           <div className="flex items-center gap-2.5">
             <Droplets className="w-5 h-5 text-[#15803D] shrink-0" />
             <div>
               <h2 className="text-base font-bold text-[#14532D]">
-                Tarjetas FDC por Fuente de Contaminación
+                Actividades LILA en Tarjetas FDC
               </h2>
               <p className="text-xs text-slate-600">
-                Clasificación de fuentes de contaminación registradas en planta
+                Frecuencia de actividades LILA registradas en tarjetas FDC de planta
               </p>
             </div>
           </div>
@@ -631,7 +632,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-          {fdcByFuente.map((item) => (
+          {fdcByLilaActividad.map((item) => (
             <div key={item.nombre} className="p-4 rounded-xl border border-slate-200 bg-white">
               <p className="text-xs font-bold text-[#14532D]">{item.nombre}</p>
               <div className="mt-2 flex items-baseline justify-between">

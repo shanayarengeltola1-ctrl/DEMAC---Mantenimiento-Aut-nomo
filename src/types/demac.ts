@@ -82,12 +82,21 @@ export interface LilaAjusteActividad {
   frecuenciaRevision: string;
 }
 
+export type FdcLilaActividadOpcion =
+  | 'Fuga de producto'
+  | 'Derrame de producto'
+  | 'Acumulación de polvo'
+  | 'Otro';
+
 export interface TarjetaLilaData {
   seleccionados: LilaApartadoKey[];
   limpieza: LilaLimpiezaActividad[];
   inspeccion: LilaInspeccionActividad[];
   lubricacion: LilaLubricacionActividad[];
   ajuste: LilaAjusteActividad[];
+  // Actividades LILA integradas exclusivas para tarjeta FDC
+  fdcActividades?: FdcLilaActividadOpcion[];
+  fdcOtraActividad?: string;
 }
 
 // ==========================================
