@@ -14,6 +14,10 @@ import {
 import { DemacDatabase, ModuleKey, TarjetaDemac } from '../types/demac';
 import { getEcrsCardSummary } from './EcrsSection';
 import { getLilaShortBadges, normalizeTarjetaLila } from './TarjetaLilaSection';
+import {
+  FUENTES_CONTAMINACION,
+  getFuenteContaminacionCategoria,
+} from '../utils/fuentesContaminacion';
 
 interface DashboardViewProps {
   db: DemacDatabase;
@@ -169,6 +173,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       };
     });
   }, [db.estandaresLila, db.ejecucionesLila, db.tarjetas]);
+
+  const fdcByFuente = useMemo(() => {
+    const fdcCards = db.tarjetas.filter((t) => t.tipo === 'FDC');
+    const totalFdc = fdcCards.length;
+    return FUENTES_CONTAMINACION.map((nombre) => {
+      const count = fdcCards.filter(
+        (t) => getFuenteContaminacionCategoria(t.tipoContaminacion) === nombre
+      ).length;
+      const pct = totalFdc > 0 ? Math.round((count / totalFdc) * 100) : 0;
+      return { nombre, count, pct };
+    });
+  }, [db.tarjetas]);
 
   const recentCards = useMemo<TarjetaDemac[]>(() => {
     return [...db.tarjetas]
@@ -587,6 +603,49 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               ))}
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* Estadísticas FDC por Fuente de Contaminación */}
+      <section className="bg-slate-50 border border-slate-200 rounded-xl p-5 sm:p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-4 border-b border-slate-200">
+          <div className="flex items-center gap-2.5">
+            <Droplets className="w-5 h-5 text-[#15803D] shrink-0" />
+            <div>
+              <h2 className="text-base font-bold text-[#14532D]">
+                Tarjetas FDC por Fuente de Contaminación
+              </h2>
+              <p className="text-xs text-slate-600">
+                Clasificación de fuentes de contaminación registradas en planta
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('fdc')}
+            className="text-xs font-semibold text-[#15803D] hover:text-[#14532D] inline-flex items-center gap-1 cursor-pointer self-start sm:self-auto"
+          >
+            <span>Ver tarjetas FDC</span>
+            <ArrowUpRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          {fdcByFuente.map((item) => (
+            <div key={item.nombre} className="p-4 rounded-xl border border-slate-200 bg-white">
+              <p className="text-xs font-bold text-[#14532D]">{item.nombre}</p>
+              <div className="mt-2 flex items-baseline justify-between">
+                <p className="text-2xl font-bold text-[#15803D] tabular-nums">{item.count}</p>
+                <span className="text-xs font-mono text-slate-500 tabular-nums">{item.pct}%</span>
+              </div>
+              <div className="mt-2 w-full h-1.5 bg-slate-200 rounded overflow-hidden">
+                <div
+                  className="h-full bg-[#15803D] transition-all duration-300"
+                  style={{ width: `${item.pct}%` }}
+                />
+              </div>
+            </div>
+          ))}
         </div>
       </section>
 

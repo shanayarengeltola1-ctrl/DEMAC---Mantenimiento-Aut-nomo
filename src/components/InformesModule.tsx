@@ -2,6 +2,10 @@ import React, { useMemo, useState } from 'react';
 import { FileSpreadsheet, Download, Printer, CheckCircle2 } from 'lucide-react';
 import { DemacDatabase, TarjetaEstado, TarjetaTipo } from '../types/demac';
 import { exportDatabaseToExcel, exportTarjetasToCsv } from '../utils/exportUtils';
+import {
+  FUENTES_CONTAMINACION,
+  getFuenteContaminacionCategoria,
+} from '../utils/fuentesContaminacion';
 
 interface InformesModuleProps {
   db: DemacDatabase;
@@ -57,6 +61,15 @@ export const InformesModule: React.FC<InformesModuleProps> = ({ db }) => {
       estandaresLila,
     };
   }, [db, filterArea, filterTipo, filterEstado, fechaDesde, fechaHasta]);
+
+  const fdcByFuente = useMemo(() => {
+    const fdcCards = filteredDb.tarjetas.filter((t) => t.tipo === 'FDC');
+    return FUENTES_CONTAMINACION.map((nombre) => ({
+      nombre,
+      count: fdcCards.filter((t) => getFuenteContaminacionCategoria(t.tipoContaminacion) === nombre)
+        .length,
+    }));
+  }, [filteredDb.tarjetas]);
 
   const handleExportExcel = () => {
     exportDatabaseToExcel(filteredDb, 'DEMAC_Ariztia_Reporte');
@@ -229,6 +242,21 @@ export const InformesModule: React.FC<InformesModuleProps> = ({ db }) => {
         </div>
       </div>
 
+      {/* Resumen de Fuentes de Contaminación (FDC) */}
+      <div className="bg-slate-50 border border-slate-200 rounded-xl p-4">
+        <p className="text-xs font-bold text-[#14532D] uppercase tracking-wide mb-3">
+          Tarjetas FDC por Fuente de Contaminación
+        </p>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {fdcByFuente.map((item) => (
+            <div key={item.nombre} className="bg-white border border-slate-200 rounded-lg p-3">
+              <p className="text-xs font-semibold text-slate-600">{item.nombre}</p>
+              <p className="mt-1 text-xl font-bold text-[#15803D] tabular-nums">{item.count}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+
       {/* Vista previa del informe */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
@@ -248,6 +276,7 @@ export const InformesModule: React.FC<InformesModuleProps> = ({ db }) => {
                 <th className="py-2.5 px-4">Fecha</th>
                 <th className="py-2.5 px-4">Área</th>
                 <th className="py-2.5 px-4">Equipo</th>
+                <th className="py-2.5 px-4">Fuente de contaminación</th>
                 <th className="py-2.5 px-4">Responsable</th>
                 <th className="py-2.5 px-4">Estado</th>
               </tr>
@@ -268,6 +297,9 @@ export const InformesModule: React.FC<InformesModuleProps> = ({ db }) => {
                   <td className="py-2.5 px-4 font-mono tabular-nums">{t.fecha}</td>
                   <td className="py-2.5 px-4">{t.area || 'Pendiente'}</td>
                   <td className="py-2.5 px-4">{t.equipo || 'Pendiente'}</td>
+                  <td className="py-2.5 px-4">
+                    {t.tipo === 'FDC' ? t.tipoContaminacion || '-' : '-'}
+                  </td>
                   <td className="py-2.5 px-4">{t.responsable || 'Sin asignar'}</td>
                   <td className="py-2.5 px-4">
                     <span
@@ -282,7 +314,7 @@ export const InformesModule: React.FC<InformesModuleProps> = ({ db }) => {
               ))}
               {filteredDb.tarjetas.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-500">
+                  <td colSpan={8} className="py-8 text-center text-slate-500">
                     No existen registros para los filtros seleccionados.
                   </td>
                 </tr>

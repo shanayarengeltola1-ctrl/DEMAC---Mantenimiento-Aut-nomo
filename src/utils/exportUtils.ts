@@ -3,6 +3,10 @@ import { DemacDatabase, TarjetaDemac } from '../types/demac';
 import { ECRS_OPTIONS, getEcrsCardSummary, normalizeEcrsAnalysis } from '../components/EcrsSection';
 import { getLilaShortBadges, normalizeTarjetaLila } from '../components/TarjetaLilaSection';
 import { normalizeEpp } from '../components/TarjetaEppHerramientasSection';
+import {
+  FUENTES_CONTAMINACION,
+  getFuenteContaminacionCategoria,
+} from './fuentesContaminacion';
 
 function getLookupMaps(db: DemacDatabase) {
   const areaMap = new Map(db.areas.map((a) => [a.id, a.nombre]));
@@ -24,6 +28,8 @@ export function exportDatabaseToExcel(
   const totalLda = db.tarjetas.filter((t) => t.tipo === 'LDA').length;
   const totalFdc = db.tarjetas.filter((t) => t.tipo === 'FDC').length;
 
+  const fdcTarjetas = db.tarjetas.filter((t) => t.tipo === 'FDC');
+
   const resumenRows = [
     { Indicador: 'Empresa', Valor: 'Ariztía' },
     { Indicador: 'Sistema', Valor: 'DEMAC – Mantenimiento Autónomo' },
@@ -31,6 +37,12 @@ export function exportDatabaseToExcel(
     { Indicador: 'Total Tarjetas Registradas', Valor: totalTarjetas },
     { Indicador: 'Tarjetas LDA (Lugares de Difícil Acceso)', Valor: totalLda },
     { Indicador: 'Tarjetas FDC (Fuentes de Contaminación)', Valor: totalFdc },
+    ...FUENTES_CONTAMINACION.map((fuente) => ({
+      Indicador: `FDC – ${fuente}`,
+      Valor: fdcTarjetas.filter(
+        (t) => getFuenteContaminacionCategoria(t.tipoContaminacion) === fuente
+      ).length,
+    })),
     { Indicador: 'Tarjetas Pendientes', Valor: pendientes },
     { Indicador: 'Tarjetas En Proceso', Valor: enProceso },
     { Indicador: 'Tarjetas Solucionadas', Valor: solucionadas },
@@ -59,8 +71,8 @@ export function exportDatabaseToExcel(
       Ubicación:
         t.ubicacion ||
         (t.tipo === 'LDA' ? t.lugarDificilAcceso || '' : t.ubicacionFuente || ''),
-      'Detalle LDA / Tipo FDC':
-        t.tipo === 'LDA' ? t.actividadDificultad || '' : t.tipoContaminacion || '',
+      'Fuente de contaminación': t.tipo === 'FDC' ? t.tipoContaminacion || '' : '',
+      'Detalle LDA': t.tipo === 'LDA' ? t.actividadDificultad || '' : '',
       Descripción: t.descripcion,
       'LILA Integrado': lilaBadges.join(', '),
       'EPP Requerido': [
@@ -178,6 +190,9 @@ export function exportSingleTarjetaToExcel(t: TarjetaDemac): void {
         t.ubicacion ||
         (t.tipo === 'LDA' ? t.lugarDificilAcceso || '-' : t.ubicacionFuente || '-'),
     },
+    ...(t.tipo === 'FDC'
+      ? [{ Campo: 'Fuente de contaminación', Valor: t.tipoContaminacion || '-' }]
+      : []),
     { Campo: 'Descripción del Problema', Valor: t.descripcion },
     {
       Campo: 'EPP Requerido',
@@ -321,6 +336,7 @@ export function exportTarjetasToCsv(
     'Línea',
     'Equipo',
     'Ubicación',
+    'Fuente de contaminación',
     'Descripción',
     'LILA Integrado',
     'EPP Requerido',
@@ -349,6 +365,7 @@ export function exportTarjetasToCsv(
       t.linea || '',
       t.equipo || (t.equipoId ? equipoMap.get(t.equipoId) : '') || '',
       t.ubicacion || (t.tipo === 'LDA' ? t.lugarDificilAcceso || '' : t.ubicacionFuente || ''),
+      t.tipo === 'FDC' ? t.tipoContaminacion || '' : '',
       t.descripcion,
       lilaBadges.join(', '),
       [...epp.seleccionados, epp.otrosEpp ? `Otros: ${epp.otrosEpp}` : '']

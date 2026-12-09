@@ -27,6 +27,12 @@ import {
   TarjetaTipo,
 } from '../types/demac';
 import { generateId, generateSequentialCode, isTestRecordId } from '../utils/codeGenerator';
+import {
+  formatFuenteContaminacion,
+  FuenteContaminacionOption,
+  FUENTES_CONTAMINACION,
+  parseFuenteContaminacion,
+} from '../utils/fuentesContaminacion';
 import { exportSingleTarjetaToExcel } from '../utils/exportUtils';
 import { PhotoField } from './PhotoField';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
@@ -116,7 +122,8 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
   const [linea, setLinea] = useState('');
   const [equipo, setEquipo] = useState('');
   const [ubicacion, setUbicacion] = useState('');
-  const [tipoContaminacion, setTipoContaminacion] = useState('');
+  const [fuenteSeleccion, setFuenteSeleccion] = useState<'' | FuenteContaminacionOption>('');
+  const [fuenteOtroTexto, setFuenteOtroTexto] = useState('');
   const [descripcion, setDescripcion] = useState('');
   const [fotoAntes, setFotoAntes] = useState<string | undefined>(undefined);
 
@@ -195,7 +202,8 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
       setLinea('');
       setEquipo('');
       setUbicacion('');
-      setTipoContaminacion('');
+      setFuenteSeleccion('');
+      setFuenteOtroTexto('');
       setDescripcion('');
       setFotoAntes(undefined);
       setLila(createEmptyTarjetaLila());
@@ -234,7 +242,9 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
       card.ubicacion ||
         (card.tipo === 'FDC' ? card.ubicacionFuente || '' : card.lugarDificilAcceso || '')
     );
-    setTipoContaminacion(card.tipoContaminacion || '');
+    const parsedFuente = parseFuenteContaminacion(card.tipoContaminacion);
+    setFuenteSeleccion(parsedFuente.seleccion);
+    setFuenteOtroTexto(parsedFuente.otroTexto);
     setDescripcion(card.descripcion || '');
     setFotoAntes(card.fotoAntes);
     setLila(normalizeTarjetaLila(card.lila));
@@ -297,6 +307,10 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
       setFormError('La descripción del problema es obligatoria.');
       return;
     }
+    if (tipo === 'FDC' && fuenteSeleccion === 'Otro' && !fuenteOtroTexto.trim()) {
+      setFormError('Debe especificar cuál es la fuente de contaminación al seleccionar «Otro».');
+      return;
+    }
 
     const duplicate = db.tarjetas.some(
       (t) => t.id !== editingId && t.codigo.trim().toLowerCase() === cleanCodigo.toLowerCase()
@@ -341,7 +355,8 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
       equipoId: matchedEquipo?.id,
       lugarDificilAcceso: tipo === 'LDA' ? cleanUbicacion : undefined,
       ubicacionFuente: tipo === 'FDC' ? cleanUbicacion : undefined,
-      tipoContaminacion: tipo === 'FDC' ? tipoContaminacion.trim() : undefined,
+      tipoContaminacion:
+        tipo === 'FDC' ? formatFuenteContaminacion(fuenteSeleccion, fuenteOtroTexto) : undefined,
       descripcion: cleanDescripcion,
       fotoAntes,
       fotoDespues,
@@ -423,6 +438,7 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
           (t.linea || '').toLowerCase().includes(q) ||
           (t.equipo || '').toLowerCase().includes(q) ||
           (t.ubicacion || '').toLowerCase().includes(q) ||
+          (t.tipoContaminacion || '').toLowerCase().includes(q) ||
           (t.responsable || '').toLowerCase().includes(q)
         );
       })
@@ -635,6 +651,11 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
                     </td>
                     <td className="py-3 px-4 align-top max-w-md">
                       <p className="text-xs text-slate-900 line-clamp-2">{card.descripcion}</p>
+                      {card.tipo === 'FDC' && card.tipoContaminacion && (
+                        <p className="text-[11px] font-semibold text-[#14532D] mt-1">
+                          Fuente de contaminación: {card.tipoContaminacion}
+                        </p>
+                      )}
                       <p className="text-[11px] text-slate-500 mt-1">
                         {resolvedUb ? `Ubic.: ${resolvedUb} · ` : ''}
                         Resp.: {card.responsable || 'Sin asignar'}
@@ -978,18 +999,55 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
                   </div>
 
                   {tipo === 'FDC' && (
-                    <div className="max-w-sm">
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Tipo de fuente de contaminación (opcional)
-                      </label>
-                      <input
-                        type="text"
-                        list="demac-tipos-fdc"
-                        value={tipoContaminacion}
-                        onChange={(e) => setTipoContaminacion(e.target.value)}
-                        placeholder="Ej.: Grasa, polvo, agua, producto..."
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:border-[#14532D] focus:outline-none"
-                      />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label
+                          htmlFor="demac-fuente-contaminacion"
+                          className="block text-xs font-semibold text-slate-700 mb-1"
+                        >
+                          Fuente de contaminación {!editingId ? '*' : ''}
+                        </label>
+                        <select
+                          id="demac-fuente-contaminacion"
+                          required={!editingId}
+                          value={fuenteSeleccion}
+                          onChange={(e) => {
+                            const val = e.target.value as '' | FuenteContaminacionOption;
+                            setFuenteSeleccion(val);
+                            if (val !== 'Otro') {
+                              setFuenteOtroTexto('');
+                            }
+                          }}
+                          className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:border-[#14532D] focus:outline-none"
+                        >
+                          <option value="">Seleccione una opción...</option>
+                          {FUENTES_CONTAMINACION.map((opcion) => (
+                            <option key={opcion} value={opcion}>
+                              {opcion}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {fuenteSeleccion === 'Otro' && (
+                        <div>
+                          <label
+                            htmlFor="demac-fuente-otro"
+                            className="block text-xs font-semibold text-slate-700 mb-1"
+                          >
+                            Especifique la fuente de contaminación *
+                          </label>
+                          <input
+                            id="demac-fuente-otro"
+                            type="text"
+                            required
+                            value={fuenteOtroTexto}
+                            onChange={(e) => setFuenteOtroTexto(e.target.value)}
+                            placeholder="Especifique cuál es la fuente de contaminación..."
+                            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:border-[#14532D] focus:outline-none"
+                          />
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1372,11 +1430,16 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
                           ? detailCard.ubicacionFuente
                           : detailCard.lugarDificilAcceso) ||
                         '-'}
-                      {detailCard.tipo === 'FDC' && detailCard.tipoContaminacion
-                        ? ` · Tipo: ${detailCard.tipoContaminacion}`
-                        : ''}
                     </p>
                   </div>
+                  {detailCard.tipo === 'FDC' && (
+                    <div className="col-span-2 sm:col-span-3">
+                      <p className="text-slate-500">Fuente de contaminación</p>
+                      <p className="font-semibold text-[#14532D] mt-0.5">
+                        {detailCard.tipoContaminacion || '-'}
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 <div>
