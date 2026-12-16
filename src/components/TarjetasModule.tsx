@@ -27,7 +27,7 @@ import {
   TarjetaSeguridadData,
   TarjetaTipo,
 } from '../types/demac';
-import { generateId, generateSequentialCode, isTestRecordId } from '../utils/codeGenerator';
+import { generateId, generateSequentialCode, isTestTarjeta } from '../utils/codeGenerator';
 import {
   formatFdcLilaSummaryText,
   getFdcCardLilaDisplayList,
@@ -122,6 +122,7 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
   const [deleteConfirmCard, setDeleteConfirmCard] = useState<TarjetaDemac | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+  const [markAsTest, setMarkAsTest] = useState(testMode);
 
   // 01. Identificación de la tarjeta
   const [tipo, setTipo] = useState<TarjetaTipo>(mode === 'FDC' ? 'FDC' : 'LDA');
@@ -227,9 +228,10 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
       setFechaCierre('');
       setObservaciones('');
       setFotoDespues(undefined);
+      setMarkAsTest(testMode);
       setFormOpen(true);
     },
-    [db.tarjetas]
+    [db.tarjetas, testMode]
   );
 
   React.useEffect(() => {
@@ -275,6 +277,7 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
     setFechaCierre(card.fechaCierre || '');
     setObservaciones(card.observaciones || '');
     setFotoDespues(card.fotoDespues);
+    setMarkAsTest(isTestTarjeta(card));
     setFormOpen(true);
   };
 
@@ -370,8 +373,11 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
             fdcOtraActividad: undefined,
           };
 
+    const existingCard = editingId ? db.tarjetas.find((t) => t.id === editingId) : undefined;
+    const resolvedEsPrueba = existingCard ? isTestTarjeta(existingCard) : markAsTest;
+
     const record: TarjetaDemac = {
-      id: editingId || generateId(tipo.toLowerCase(), testMode),
+      id: editingId || generateId(tipo.toLowerCase(), resolvedEsPrueba),
       codigo: cleanCodigo,
       tipo,
       fecha: cleanFecha,
@@ -406,6 +412,7 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
       estado,
       fechaCierre: resolvedFechaCierre || undefined,
       observaciones: observaciones.trim(),
+      esPrueba: resolvedEsPrueba,
       actualizadoEn: new Date().toISOString(),
     };
 
@@ -662,7 +669,7 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
                         <span className="text-[11px] font-semibold text-slate-500">
                           {card.tipo}
                         </span>
-                        {isTestRecordId(card.id) && (
+                        {isTestTarjeta(card) && (
                           <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide rounded bg-amber-100 text-amber-800 border border-amber-200">
                             Prueba
                           </span>
@@ -778,19 +785,21 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
                           <Pencil className="w-3.5 h-3.5" />
                           <span>Editar</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDeleteError('');
-                            setDeleteConfirmCard(card);
-                          }}
-                          title="Eliminar tarjeta"
-                          aria-label={`Eliminar tarjeta ${card.codigo}`}
-                          className="px-2.5 py-1.5 rounded-md border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Eliminar</span>
-                        </button>
+                        {isTestTarjeta(card) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteError('');
+                              setDeleteConfirmCard(card);
+                            }}
+                            title="Eliminar tarjeta de prueba"
+                            aria-label={`Eliminar tarjeta de prueba ${card.codigo}`}
+                            className="px-2.5 py-1.5 rounded-md border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Eliminar</span>
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -992,6 +1001,31 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
                       />
                     </div>
                   </div>
+
+                  {!editingId ? (
+                    <div className="px-3.5 py-2.5 rounded-lg border border-amber-200 bg-amber-50/70 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={markAsTest}
+                          onChange={(e) => setMarkAsTest(e.target.checked)}
+                          className="accent-amber-600 w-4 h-4 rounded shrink-0"
+                        />
+                        <span className="font-semibold text-amber-950">
+                          Marcar como registro de prueba
+                        </span>
+                      </label>
+                      <span className="text-[11px] text-amber-900">
+                        Solo las tarjetas marcadas como prueba habilitan la opción de eliminar.
+                      </span>
+                    </div>
+                  ) : (
+                    markAsTest && (
+                      <div className="px-3.5 py-2 rounded-lg border border-amber-200 bg-amber-50/70 text-xs font-semibold text-amber-950">
+                        Registro identificado como prueba (es_prueba = true).
+                      </div>
+                    )
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                     <div>
@@ -1614,18 +1648,23 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
                   <Pencil className="w-3.5 h-3.5" />
                   <span>Editar tarjeta</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const card = detailCard;
-                    setDetailCard(null);
-                    setDeleteConfirmCard(card);
-                  }}
-                  className="px-4 py-2.5 text-xs font-bold text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Eliminar tarjeta</span>
-                </button>
+                {isTestTarjeta(detailCard) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const card = detailCard;
+                      setDetailCard(null);
+                      setDeleteError('');
+                      setDeleteConfirmCard(card);
+                    }}
+                    title="Eliminar registro de prueba"
+                    aria-label={`Eliminar tarjeta de prueba ${detailCard.codigo}`}
+                    className="px-4 py-2.5 text-xs font-bold text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Eliminar prueba</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -1634,30 +1673,30 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
 
       <ConfirmDeleteModal
         open={Boolean(deleteConfirmCard)}
-        title="Confirmar eliminación de tarjeta"
+        title="Confirmar eliminación de registro de prueba"
         itemLabel={
           deleteConfirmCard
-            ? `${deleteConfirmCard.codigo} (${deleteConfirmCard.tipo})${
+            ? `${deleteConfirmCard.codigo} (${deleteConfirmCard.tipo}) · Prueba${
                 deleteConfirmCard.area ? ` · ${deleteConfirmCard.area}` : ''
               }`
             : undefined
         }
-        message="¿Estás seguro de que deseas eliminar este registro? Esta acción no se puede deshacer."
+        message="¿Está seguro de que desea eliminar este registro de prueba? Esta acción no se puede deshacer."
         deleting={deleting}
         error={deleteError}
-        confirmLabel="Eliminar tarjeta"
+        confirmLabel="Eliminar registro de prueba"
         onCancel={() => {
           setDeleteError('');
           setDeleteConfirmCard(null);
         }}
         onConfirm={async () => {
-          if (!deleteConfirmCard) return;
+          if (!deleteConfirmCard || !isTestTarjeta(deleteConfirmCard)) return;
           setDeleting(true);
           setDeleteError('');
           try {
             const res = await onDeleteTarjeta(deleteConfirmCard.id);
             if (res && !res.ok) {
-              setDeleteError(res.error || 'No se pudo eliminar la tarjeta en Supabase.');
+              setDeleteError(res.error || 'No se pudo eliminar el registro de prueba en Supabase.');
               return;
             }
             setDeleteConfirmCard(null);

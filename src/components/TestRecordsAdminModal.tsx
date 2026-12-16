@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { DemacDatabase, StorageMode } from '../types/demac';
-import { isTestRecordId } from '../utils/codeGenerator';
+import { isTestRecordId, isTestTarjeta } from '../utils/codeGenerator';
 import { TestRecordsBatchDeletePayload } from '../services/storageService';
 
 interface TestRecordsAdminModalProps {
@@ -55,7 +55,7 @@ export const TestRecordsAdminModal: React.FC<TestRecordsAdminModalProps> = ({
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const realStats = useMemo(() => {
-    const tarjetasReales = db.tarjetas.filter((t) => !isTestRecordId(t.id)).length;
+    const tarjetasReales = db.tarjetas.filter((t) => !isTestTarjeta(t)).length;
     const mejorasReales = db.mejoras.filter((m) => !isTestRecordId(m.id)).length;
     const estandaresReales = db.estandaresLila.filter((e) => !isTestRecordId(e.id)).length;
     const ejecucionesReales = db.ejecucionesLila.filter((ej) => !isTestRecordId(ej.id)).length;
@@ -73,7 +73,7 @@ export const TestRecordsAdminModal: React.FC<TestRecordsAdminModalProps> = ({
     const estandarMap = new Map(db.estandaresLila.map((e) => [e.id, e]));
 
     for (const t of db.tarjetas) {
-      if (!isTestRecordId(t.id)) continue;
+      if (!isTestTarjeta(t)) continue;
       list.push({
         key: `tarjeta:${t.id}`,
         id: t.id,
@@ -174,20 +174,31 @@ export const TestRecordsAdminModal: React.FC<TestRecordsAdminModalProps> = ({
   const buildPayloadFromKeys = (keys: Iterable<string>): TestRecordsBatchDeletePayload => {
     const payload: TestRecordsBatchDeletePayload = {
       tarjetas: [],
+      tarjetaFlags: {},
       mejoras: [],
       estandaresLila: [],
       ejecucionesLila: [],
     };
     const validIds = new Set(testItems.map((i) => i.key));
+    const tarjetaById = new Map(db.tarjetas.map((t) => [t.id, t]));
     for (const key of keys) {
       if (!validIds.has(key)) continue;
       const [kind, ...rest] = key.split(':');
       const id = rest.join(':');
-      if (!isTestRecordId(id)) continue;
-      if (kind === 'tarjeta') payload.tarjetas.push(id);
-      else if (kind === 'mejora') payload.mejoras.push(id);
-      else if (kind === 'estandar') payload.estandaresLila.push(id);
-      else if (kind === 'ejecucion') payload.ejecucionesLila.push(id);
+      if (kind === 'tarjeta') {
+        if (!isTestTarjeta(tarjetaById.get(id))) continue;
+        payload.tarjetas.push(id);
+        if (payload.tarjetaFlags) payload.tarjetaFlags[id] = true;
+      } else if (kind === 'mejora') {
+        if (!isTestRecordId(id)) continue;
+        payload.mejoras.push(id);
+      } else if (kind === 'estandar') {
+        if (!isTestRecordId(id)) continue;
+        payload.estandaresLila.push(id);
+      } else if (kind === 'ejecucion') {
+        if (!isTestRecordId(id)) continue;
+        payload.ejecucionesLila.push(id);
+      }
     }
     return payload;
   };

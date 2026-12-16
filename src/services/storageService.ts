@@ -18,7 +18,7 @@ import {
   isSupabaseConfigured,
   uploadImageToSupabase,
 } from './supabaseClient';
-import { isTestRecordId } from '../utils/codeGenerator';
+import { isTestRecordId, isTestTarjeta } from '../utils/codeGenerator';
 
 const DB_STORAGE_KEY = 'demac_ariztia_db_v2';
 const LEGACY_STORAGE_KEY = 'demac_ariztia_db_v1';
@@ -94,6 +94,14 @@ function buildRawSupabaseDiagnostic(err: SupabaseRawError): string {
   if (err.details) parts.push(`details=${err.details}`);
   if (err.hint) parts.push(`hint=${err.hint}`);
   return parts.join(' | ');
+}
+
+function isMissingEsPruebaColumnError(err: SupabaseRawError | null | undefined): boolean {
+  if (!err) return false;
+  return (
+    (err.code === '42703' || err.code === 'PGRST204') &&
+    (err.message || '').toLowerCase().includes('es_prueba')
+  );
 }
 
 function formatSupabaseError(
@@ -243,6 +251,7 @@ function normalizeTarjeta(
       : parseJsonField(raw.herramientasMateriales),
     ecrs: parseJsonField(raw.ecrs),
     seguridad: parseJsonField(raw.seguridad),
+    esPrueba: Boolean(raw.esPrueba) || isTestRecordId(raw.id),
     actualizadoEn: raw.actualizadoEn || new Date().toISOString(),
   };
 }
@@ -277,6 +286,7 @@ function mapTarjetaToRow(t: TarjetaDemac) {
     herramientas_materiales: t.herramientasMateriales || null,
     ecrs: t.ecrs || null,
     seguridad: t.seguridad || null,
+    es_prueba: isTestTarjeta(t),
     actualizado_en: t.actualizadoEn || new Date().toISOString(),
   };
 }
@@ -556,6 +566,7 @@ export async function loadDatabase(): Promise<{
           herramientasMateriales: t.herramientas_materiales ?? undefined,
           ecrs: t.ecrs ?? undefined,
           seguridad: t.seguridad ?? undefined,
+          esPrueba: t.es_prueba === true || isTestRecordId(t.id),
           actualizadoEn: t.actualizado_en,
         },
         areaMap,
@@ -664,6 +675,7 @@ export async function saveTarjetaToSupabase(
     return { ok: false, message: 'Supabase no está configurado en este navegador.' };
   }
   const row = mapTarjetaToRow(tarjeta);
+  const { es_prueba: _omitEsPrueba, ...legacyRow } = row;
   const toRaw = (e: SupabaseRawError): SupabaseRawError => ({
     code: e.code,
     message: e.message,
@@ -673,7 +685,11 @@ export async function saveTarjetaToSupabase(
 
   try {
     if (options?.isNew === true) {
-      const { error } = await client.from('demac_tarjetas').insert(row);
+      let { error } = await client.from('demac_tarjetas').insert(row);
+      if (isMissingEsPruebaColumnError(error)) {
+        const retry = await client.from('demac_tarjetas').insert(legacyRow);
+        error = retry.error;
+      }
       if (error) {
         console.error('[DEMAC saveTarjetaToSupabase INSERT failed]', {
           id: row.id,
@@ -694,11 +710,20 @@ export async function saveTarjetaToSupabase(
     }
 
     if (options?.isNew === false) {
-      const { data, error } = await client
+      let { data, error } = await client
         .from('demac_tarjetas')
         .update(row)
         .eq('id', tarjeta.id)
         .select('id');
+      if (isMissingEsPruebaColumnError(error)) {
+        const retry = await client
+          .from('demac_tarjetas')
+          .update(legacyRow)
+          .eq('id', tarjeta.id)
+          .select('id');
+        data = retry.data;
+        error = retry.error;
+      }
       if (error) {
         console.error('[DEMAC saveTarjetaToSupabase UPDATE failed]', {
           id: row.id,
@@ -717,9 +742,15 @@ export async function saveTarjetaToSupabase(
       }
     }
 
-    const { error } = await client
+    let { error } = await client
       .from('demac_tarjetas')
       .upsert(row, { onConflict: 'id' });
+    if (isMissingEsPruebaColumnError(error)) {
+      const retry = await client
+        .from('demac_tarjetas')
+        .upsert(legacyRow, { onConflict: 'id' });
+      error = retry.error;
+    }
     if (error) {
       console.error('[DEMAC saveTarjetaToSupabase UPSERT failed]', {
         id: row.id,
@@ -891,9 +922,17 @@ export async function syncFullDatabaseToSupabase(db: DemacDatabase): Promise<{ o
     }
 
     if (db.tarjetas.length > 0) {
-      const { error } = await client
+      const rows = db.tarjetas.map(mapTarjetaToRow);
+      let { error } = await client
         .from('demac_tarjetas')
-        .upsert(db.tarjetas.map(mapTarjetaToRow), { onConflict: 'id', ignoreDuplicates: true });
+        .upsert(rows, { onConflict: 'id', ignoreDuplicates: true });
+      if (isMissingEsPruebaColumnError(error)) {
+        const legacyRows = rows.map(({ es_prueba: _omit, ...rest }) => rest);
+        const retry = await client
+          .from('demac_tarjetas')
+          .upsert(legacyRows, { onConflict: 'id', ignoreDuplicates: true });
+        error = retry.error;
+      }
       if (error) throw error;
     }
 
@@ -936,6 +975,88 @@ export async function syncFullDatabaseToSupabase(db: DemacDatabase): Promise<{ o
   }
 }
 
+export async function deleteTestTarjetaFromSupabase(tarjeta: {
+  id: string;
+  esPrueba?: boolean | null;
+}): Promise<CloudWriteResult> {
+  if (!isTestTarjeta(tarjeta)) {
+    return {
+      ok: false,
+      message:
+        'Solo se permite eliminar tarjetas identificadas como registro de prueba (es_prueba = true). Las tarjetas reales LDA y FDC están protegidas.',
+    };
+  }
+
+  const cfg = getSavedSupabaseConfig();
+  if (!isSupabaseConfigured(cfg)) {
+    return { ok: false, message: 'Supabase no está configurado.' };
+  }
+  const client = createSupabaseInstance(cfg);
+  if (!client) {
+    return { ok: false, message: 'No se pudo inicializar el cliente Supabase.' };
+  }
+
+  try {
+    let { data, error } = await client
+      .from('demac_tarjetas')
+      .delete()
+      .eq('id', tarjeta.id)
+      .eq('es_prueba', true)
+      .select('id');
+
+    if (isMissingEsPruebaColumnError(error)) {
+      if (!isTestRecordId(tarjeta.id)) {
+        return {
+          ok: false,
+          message:
+            'Falta la columna es_prueba en public.demac_tarjetas. Ejecute la migración SQL en Base de Datos para habilitar la eliminación segura de tarjetas de prueba.',
+        };
+      }
+      const fallback = await client
+        .from('demac_tarjetas')
+        .delete()
+        .eq('id', tarjeta.id)
+        .like('id', 'test\\_%')
+        .select('id');
+      data = fallback.data;
+      error = fallback.error;
+    }
+
+    if (error) {
+      return {
+        ok: false,
+        message: formatSupabaseError(error, 'eliminar la tarjeta de prueba en demac_tarjetas'),
+        isRlsError: isSupabaseRlsError(error),
+        rawError: {
+          code: error.code,
+          message: error.message,
+          details: error.details,
+          hint: error.hint,
+        },
+      };
+    }
+
+    if (!data || data.length === 0) {
+      return {
+        ok: false,
+        isRlsError: true,
+        message:
+          'No se confirmó la eliminación en Supabase: el registro no tiene es_prueba = true en la base de datos o la política RLS DELETE bloqueó la operación.',
+      };
+    }
+
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      message:
+        err instanceof Error
+          ? `Error de red al eliminar la tarjeta de prueba en Supabase: ${err.message}`
+          : 'Error de red al eliminar la tarjeta de prueba en Supabase.',
+    };
+  }
+}
+
 export async function deleteRecordFromSupabase(
   table:
     | 'demac_areas'
@@ -946,6 +1067,9 @@ export async function deleteRecordFromSupabase(
     | 'demac_lila_ejecuciones',
   id: string
 ): Promise<CloudWriteResult> {
+  if (table === 'demac_tarjetas') {
+    return deleteTestTarjetaFromSupabase({ id });
+  }
   const cfg = getSavedSupabaseConfig();
   if (!isSupabaseConfigured(cfg)) {
     return { ok: false, message: 'Supabase no está configurado.' };
@@ -976,6 +1100,7 @@ export async function deleteRecordFromSupabase(
 }
 export interface TestRecordsBatchDeletePayload {
   tarjetas: string[];
+  tarjetaFlags?: Record<string, boolean>;
   mejoras: string[];
   estandaresLila: string[];
   ejecucionesLila: string[];
@@ -987,7 +1112,9 @@ export async function deleteTestRecordsBatchFromSupabase(
   const safeEjecuciones = payload.ejecucionesLila.filter((id) => isTestRecordId(id));
   const safeEstandares = payload.estandaresLila.filter((id) => isTestRecordId(id));
   const safeMejoras = payload.mejoras.filter((id) => isTestRecordId(id));
-  const safeTarjetas = payload.tarjetas.filter((id) => isTestRecordId(id));
+  const safeTarjetas = payload.tarjetas.filter(
+    (id) => isTestRecordId(id) || Boolean(payload.tarjetaFlags?.[id])
+  );
 
   const totalCount =
     safeEjecuciones.length + safeEstandares.length + safeMejoras.length + safeTarjetas.length;
@@ -1059,12 +1186,48 @@ export async function deleteTestRecordsBatchFromSupabase(
     }
 
     if (safeTarjetas.length > 0) {
-      const { error } = await client.from('demac_tarjetas').delete().in('id', safeTarjetas);
+      let { data, error } = await client
+        .from('demac_tarjetas')
+        .delete()
+        .in('id', safeTarjetas)
+        .eq('es_prueba', true)
+        .select('id');
+
+      if (isMissingEsPruebaColumnError(error)) {
+        const legacyIds = safeTarjetas.filter((id) => isTestRecordId(id));
+        if (legacyIds.length !== safeTarjetas.length) {
+          return {
+            ok: false,
+            deletedCount: 0,
+            message:
+              'Falta la columna es_prueba en public.demac_tarjetas. Ejecute la migración SQL en Base de Datos antes de eliminar tarjetas de prueba.',
+          };
+        }
+        const fallback = await client
+          .from('demac_tarjetas')
+          .delete()
+          .in('id', legacyIds)
+          .like('id', 'test\\_%')
+          .select('id');
+        data = fallback.data;
+        error = fallback.error;
+      }
+
       if (error) {
         return {
           ok: false,
           deletedCount: 0,
+          isRlsError: isSupabaseRlsError(error),
           message: formatSupabaseError(error, 'eliminar tarjetas de prueba'),
+        };
+      }
+      if (!data || data.length === 0) {
+        return {
+          ok: false,
+          deletedCount: 0,
+          isRlsError: true,
+          message:
+            'No se confirmó la eliminación de las tarjetas de prueba en Supabase (verifique es_prueba = true y la política RLS DELETE).',
         };
       }
     }

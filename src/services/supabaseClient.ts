@@ -57,6 +57,7 @@ create table if not exists public.demac_tarjetas (
   herramientas_materiales jsonb,
   ecrs jsonb,
   seguridad jsonb,
+  es_prueba boolean not null default false,
   actualizado_en timestamptz default now()
 );
 
@@ -69,6 +70,7 @@ alter table public.demac_tarjetas add column if not exists epp jsonb;
 alter table public.demac_tarjetas add column if not exists herramientas_materiales jsonb;
 alter table public.demac_tarjetas add column if not exists ecrs jsonb;
 alter table public.demac_tarjetas add column if not exists seguridad jsonb;
+alter table public.demac_tarjetas add column if not exists es_prueba boolean not null default false;
 
 create table if not exists public.demac_mejoras (
   id text primary key,
@@ -118,9 +120,17 @@ create table if not exists public.demac_lila_ejecuciones (
 );
 `;
 
-export const SUPABASE_RLS_FIX_SQL = `-- Políticas RLS y permisos para acceso directo DEMAC (sin login / roles anon y authenticated)
--- Mantiene RLS activado, evita duplicar políticas existentes y no borra registros.
+export const SUPABASE_RLS_FIX_SQL = `-- Migración compatible + Políticas RLS para DEMAC (roles anon y authenticated)
+-- Mantiene RLS activado, no elimina registros reales y evita duplicar políticas existentes.
+-- En demac_tarjetas, DELETE se restringe únicamente a registros de prueba (es_prueba = true).
 -- Ejecutar en Supabase -> SQL Editor
+
+alter table public.demac_tarjetas add column if not exists es_prueba boolean not null default false;
+
+update public.demac_tarjetas
+set es_prueba = true
+where es_prueba = false
+  and (id like 'test\\_%' escape '\\' or id like 'diag\\_probe\\_%' escape '\\');
 
 grant usage on schema public to anon, authenticated;
 grant select, insert, update, delete on table
@@ -138,16 +148,78 @@ declare
   tbl text;
   op text;
   policy_name text;
-  tables text[] := array[
+  other_tables text[] := array[
     'demac_areas',
     'demac_equipos',
-    'demac_tarjetas',
     'demac_mejoras',
     'demac_lila_estandares',
     'demac_lila_ejecuciones'
   ];
 begin
-  foreach tbl in array tables loop
+  -- 1) Políticas para demac_tarjetas: SELECT/INSERT/UPDATE abiertos, DELETE solo si es_prueba = true
+  alter table public.demac_tarjetas enable row level security;
+
+  -- Retirar políticas previas de DELETE irrestricto o FOR ALL en demac_tarjetas para proteger tarjetas reales
+  drop policy if exists "demac_tarjetas_acceso_directo" on public.demac_tarjetas;
+  drop policy if exists "demac_tarjetas_acceso_delete" on public.demac_tarjetas;
+  drop policy if exists "Permitir eliminar tarjetas" on public.demac_tarjetas;
+
+  foreach op in array array['SELECT', 'INSERT', 'UPDATE'] loop
+    if not exists (
+      select 1
+      from pg_policies
+      where schemaname = 'public'
+        and tablename = 'demac_tarjetas'
+        and permissive = 'PERMISSIVE'
+        and cmd = op
+        and (
+          ('anon' = any(roles) and 'authenticated' = any(roles))
+          or 'public' = any(roles)
+        )
+    ) then
+      policy_name := format('demac_tarjetas_acceso_%s', lower(op));
+      execute format('drop policy if exists %I on public.demac_tarjetas;', policy_name);
+      if op = 'SELECT' then
+        execute format(
+          'create policy %I on public.demac_tarjetas as permissive for select to anon, authenticated using (true);',
+          policy_name
+        );
+      elsif op = 'INSERT' then
+        execute format(
+          'create policy %I on public.demac_tarjetas as permissive for insert to anon, authenticated with check (true);',
+          policy_name
+        );
+      elsif op = 'UPDATE' then
+        execute format(
+          'create policy %I on public.demac_tarjetas as permissive for update to anon, authenticated using (true) with check (true);',
+          policy_name
+        );
+      end if;
+    end if;
+  end loop;
+
+  if not exists (
+    select 1
+    from pg_policies
+    where schemaname = 'public'
+      and tablename = 'demac_tarjetas'
+      and permissive = 'PERMISSIVE'
+      and cmd = 'DELETE'
+      and coalesce(qual, '') ilike '%es_prueba%'
+      and (
+        ('anon' = any(roles) and 'authenticated' = any(roles))
+        or 'public' = any(roles)
+      )
+  ) then
+    drop policy if exists "demac_tarjetas_eliminar_solo_pruebas" on public.demac_tarjetas;
+    create policy "demac_tarjetas_eliminar_solo_pruebas"
+      on public.demac_tarjetas as permissive for delete
+      to anon, authenticated
+      using (es_prueba = true);
+  end if;
+
+  -- 2) Políticas para las demás tablas DEMAC (sin duplicar)
+  foreach tbl in array other_tables loop
     execute format('alter table public.%I enable row level security;', tbl);
 
     foreach op in array array['SELECT', 'INSERT', 'UPDATE', 'DELETE'] loop
@@ -769,11 +841,20 @@ export async function testTarjetaWriteAndRead(
     herramientas_materiales: null,
     ecrs: null,
     seguridad: null,
+    es_prueba: true,
     actualizado_en: timestamp,
   };
 
   try {
-    const insertRes = await client.from('demac_tarjetas').insert(probeRow);
+    let insertRes = await client.from('demac_tarjetas').insert(probeRow);
+    if (
+      insertRes.error &&
+      (insertRes.error.code === '42703' || insertRes.error.code === 'PGRST204') &&
+      (insertRes.error.message || '').toLowerCase().includes('es_prueba')
+    ) {
+      const { es_prueba: _omit, ...fallbackRow } = probeRow;
+      insertRes = await client.from('demac_tarjetas').insert(fallbackRow);
+    }
     if (insertRes.error) {
       const e = insertRes.error;
       console.error('[DEMAC Diag INSERT error]', {

@@ -22,6 +22,12 @@ export function isTestRecordId(id?: string | null): boolean {
   return Boolean(id && id.startsWith(TEST_RECORD_PREFIX));
 }
 
+export function isTestTarjeta(
+  tarjeta?: { id?: string | null; esPrueba?: boolean | null } | null
+): boolean {
+  return Boolean(tarjeta && (tarjeta.esPrueba === true || isTestRecordId(tarjeta.id)));
+}
+
 export function generateId(prefix = 'id', isTest = false): string {
   const cleanPrefix = prefix.replace(/^test_/, '');
   const basePrefix = isTest ? `${TEST_RECORD_PREFIX}${cleanPrefix}` : cleanPrefix;

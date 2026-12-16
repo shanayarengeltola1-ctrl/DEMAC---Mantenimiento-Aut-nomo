@@ -497,8 +497,8 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
               </button>
             </div>
             <p className="text-xs text-slate-600">
-              Si aparece <strong>Permiso denegado (RLS)</strong> al guardar o editar tarjetas, ejecute este script en{' '}
-              <strong>Supabase → SQL Editor</strong>. Habilita lectura, inserción, edición y borrado para el acceso directo de planta sin modificar sus datos existentes.
+              Si aparece <strong>Permiso denegado (RLS)</strong> al guardar, editar o eliminar tarjetas de prueba, ejecute este script en{' '}
+              <strong>Supabase → SQL Editor</strong>. Agrega la columna <code>es_prueba</code> si no existe, habilita lectura/inserción/edición y restringe <code>DELETE</code> en <code>demac_tarjetas</code> únicamente a registros con <code>es_prueba = true</code>, sin modificar sus tarjetas reales.
             </p>
             <pre className="p-3 rounded-lg bg-slate-900 text-slate-200 text-[11px] font-mono overflow-x-auto max-h-44">
               {SUPABASE_RLS_FIX_SQL}

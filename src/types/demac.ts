@@ -268,6 +268,7 @@ export interface TarjetaDemac {
   estado: TarjetaEstado;
   fechaCierre?: string;
   observaciones?: string;
+  esPrueba?: boolean;
   actualizadoEn: string;
 }
 

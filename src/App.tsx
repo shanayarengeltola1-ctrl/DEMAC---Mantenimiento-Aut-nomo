@@ -22,6 +22,7 @@ import {
   CloudWriteResult,
   deleteRecordFromSupabase,
   deleteTestRecordsBatchFromSupabase,
+  deleteTestTarjetaFromSupabase,
   loadDatabase,
   loadLocalDatabase,
   saveAreaToSupabase,
@@ -33,7 +34,7 @@ import {
   saveTarjetaToSupabase,
   TestRecordsBatchDeletePayload,
 } from './services/storageService';
-import { isTestRecordId } from './utils/codeGenerator';
+import { isTestRecordId, isTestTarjeta } from './utils/codeGenerator';
 import { exportDatabaseToExcel } from './utils/exportUtils';
 import { Sidebar } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
@@ -96,7 +97,7 @@ export default function App() {
 
   const testRecordsCount = useMemo(() => {
     return (
-      db.tarjetas.filter((t) => isTestRecordId(t.id)).length +
+      db.tarjetas.filter((t) => isTestTarjeta(t)).length +
       db.mejoras.filter((m) => isTestRecordId(m.id)).length +
       db.estandaresLila.filter((e) => isTestRecordId(e.id)).length +
       db.ejecucionesLila.filter((ej) => isTestRecordId(ej.id)).length
@@ -163,8 +164,17 @@ export default function App() {
   };
 
   const handleDeleteTarjeta = async (id: string): Promise<CrudActionResult> => {
+    const target = db.tarjetas.find((t) => t.id === id);
+    if (!target || !isTestTarjeta(target)) {
+      return {
+        ok: false,
+        error:
+          'Solo se permite eliminar tarjetas marcadas como registro de prueba (es_prueba = true). Las tarjetas reales LDA y FDC están protegidas.',
+      };
+    }
+
     return executeCloudWrite(
-      () => deleteRecordFromSupabase('demac_tarjetas', id),
+      () => deleteTestTarjetaFromSupabase(target),
       (prev) => ({
         ...prev,
         tarjetas: prev.tarjetas.filter((t) => t.id !== id),
@@ -250,7 +260,12 @@ export default function App() {
   const handleDeleteTestRecordsBatch = async (
     payload: TestRecordsBatchDeletePayload
   ): Promise<{ ok: boolean; deletedCount?: number; error?: string }> => {
-    const safeTarjetas = payload.tarjetas.filter((id) => isTestRecordId(id));
+    const tarjetaById = new Map(db.tarjetas.map((t) => [t.id, t]));
+    const safeTarjetas = payload.tarjetas.filter((id) => isTestTarjeta(tarjetaById.get(id)));
+    const tarjetaFlags: Record<string, boolean> = {};
+    for (const id of safeTarjetas) {
+      tarjetaFlags[id] = true;
+    }
     const safeMejoras = payload.mejoras.filter((id) => isTestRecordId(id));
     const safeEstandares = payload.estandaresLila.filter((id) => isTestRecordId(id));
     const safeEjecuciones = payload.ejecucionesLila.filter((id) => isTestRecordId(id));
@@ -264,6 +279,7 @@ export default function App() {
     if (storageMode === 'supabase') {
       const res = await deleteTestRecordsBatchFromSupabase({
         tarjetas: safeTarjetas,
+        tarjetaFlags,
         mejoras: safeMejoras,
         estandaresLila: safeEstandares,
         ejecucionesLila: safeEjecuciones,
