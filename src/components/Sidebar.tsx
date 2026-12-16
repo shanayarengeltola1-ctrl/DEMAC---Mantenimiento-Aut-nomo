@@ -116,61 +116,76 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
       </nav>
 
-      {/* Pie del menú con estado de conexión a nube compartida */}
+      {/* Sección administrativa y Base de Datos */}
       <div className="p-3 border-t border-white/15 space-y-2 bg-[#0F3D22]/70">
         <PWAInstallButton variant="sidebar" />
 
-        {storageMode === 'supabase' && onRefreshDb && (
+        <div className="pt-1 border-t border-white/10 space-y-2">
+          <p className="px-1 text-[10px] font-bold uppercase tracking-wider text-emerald-200/90">
+            Base de Datos
+          </p>
+
           <button
             type="button"
-            onClick={onRefreshDb}
-            className="w-full px-3 py-2 rounded-lg bg-[#166534] hover:bg-[#15803D] border border-white/15 transition-colors flex items-center justify-between text-xs text-white cursor-pointer"
+            onClick={() => {
+              onOpenSettings();
+              onCloseMobile();
+            }}
+            className="w-full px-3 py-2.5 rounded-lg bg-[#166534] hover:bg-[#15803D] border border-white/15 transition-colors flex items-center justify-between gap-2 text-xs text-white cursor-pointer"
           >
-            <span className="font-semibold">Actualizar datos</span>
-            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loadingDb ? 'animate-spin' : ''}`} />
-          </button>
-        )}
-
-        <button
-          type="button"
-          onClick={() => {
-            onOpenTestAdmin();
-            onCloseMobile();
-          }}
-          className={`w-full px-3 py-2 rounded-lg border transition-colors flex items-center justify-between gap-2 text-xs text-white cursor-pointer ${
-            testMode
-              ? 'bg-amber-600 hover:bg-amber-700 border-amber-400/60'
-              : 'bg-[#166534] hover:bg-[#15803D] border-white/15'
-          }`}
-        >
-          <span className="inline-flex items-center gap-2 min-w-0 font-semibold">
-            <FlaskConical className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">Administrar registros de prueba</span>
-          </span>
-          {(testMode || testRecordsCount > 0) && (
-            <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-white/20 text-white tabular-nums shrink-0">
-              {testRecordsCount > 0 ? testRecordsCount : 'ON'}
+            <span className="inline-flex items-center gap-2 min-w-0 font-semibold">
+              <Database
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  storageMode === 'supabase' ? 'text-[#4ADE80]' : 'text-amber-300'
+                }`}
+              />
+              <span className="truncate">Base de Datos</span>
             </span>
-          )}
-        </button>
+            <span
+              className={`px-1.5 py-0.5 text-[10px] font-bold rounded shrink-0 ${
+                storageMode === 'supabase'
+                  ? 'bg-emerald-950/60 text-[#4ADE80]'
+                  : 'bg-amber-950/50 text-amber-200'
+              }`}
+            >
+              {storageMode === 'supabase' ? 'Supabase' : 'Local'}
+            </span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            onOpenSettings();
-            onCloseMobile();
-          }}
-          className="w-full px-3 py-2.5 rounded-lg bg-[#166534] hover:bg-[#15803D] border border-white/15 transition-colors flex items-center justify-between text-xs text-white cursor-pointer"
-        >
-          <span className="truncate font-semibold">
-            {storageMode === 'supabase' ? 'Nube Compartida: Conectada' : 'Base de Datos: Local'}
-          </span>
-          <Database
-            className={`w-3.5 h-3.5 shrink-0 ${
-              storageMode === 'supabase' ? 'text-[#4ADE80]' : 'text-amber-300'
+          {storageMode === 'supabase' && onRefreshDb && (
+            <button
+              type="button"
+              onClick={onRefreshDb}
+              className="w-full px-3 py-2 rounded-lg bg-[#166534] hover:bg-[#15803D] border border-white/15 transition-colors flex items-center justify-between text-xs text-white cursor-pointer"
+            >
+              <span className="font-semibold">Actualizar datos</span>
+              <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loadingDb ? 'animate-spin' : ''}`} />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              onOpenTestAdmin();
+              onCloseMobile();
+            }}
+            className={`w-full px-3 py-2 rounded-lg border transition-colors flex items-center justify-between gap-2 text-xs text-white cursor-pointer ${
+              testMode
+                ? 'bg-amber-600 hover:bg-amber-700 border-amber-400/60'
+                : 'bg-[#166534] hover:bg-[#15803D] border-white/15'
             }`}
-          />
-        </button>
+          >
+            <span className="inline-flex items-center gap-2 min-w-0 font-semibold">
+              <FlaskConical className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Administrar registros de prueba</span>
+            </span>
+            {(testMode || testRecordsCount > 0) && (
+              <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-white/20 text-white tabular-nums shrink-0">
+                {testRecordsCount > 0 ? testRecordsCount : 'ON'}
+              </span>
+            )}
+          </button>
+        </div>
 
         <div className="px-2 py-1 flex items-center justify-between text-[11px] text-emerald-100/90">
           <span className="font-semibold text-white">Planta Ariztía</span>

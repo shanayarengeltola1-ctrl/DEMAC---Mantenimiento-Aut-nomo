@@ -13,6 +13,7 @@ import {
 } from '../types/demac';
 import {
   createSupabaseInstance,
+  diagnoseSupabaseConfig,
   getSavedSupabaseConfig,
   isSupabaseConfigured,
   uploadImageToSupabase,
@@ -58,32 +59,89 @@ const LEGACY_SEED_IDS = new Set([
   'ej_005',
 ]);
 
+export interface SupabaseRawError {
+  code?: string;
+  message?: string;
+  details?: string;
+  hint?: string;
+}
+
 export interface CloudWriteResult {
   ok: boolean;
   message?: string;
+  isRlsError?: boolean;
+  rawError?: SupabaseRawError;
+}
+
+export function isSupabaseRlsError(
+  err: SupabaseRawError | null | undefined
+): boolean {
+  if (!err) return false;
+  const code = err.code || '';
+  const msg = (err.message || '').toLowerCase();
+  return (
+    code === '42501' ||
+    msg.includes('row-level security') ||
+    msg.includes('permission') ||
+    msg.includes('permiso denegado')
+  );
+}
+
+function buildRawSupabaseDiagnostic(err: SupabaseRawError): string {
+  const parts: string[] = [];
+  if (err.code) parts.push(`code=${err.code}`);
+  if (err.message) parts.push(`message=${err.message}`);
+  if (err.details) parts.push(`details=${err.details}`);
+  if (err.hint) parts.push(`hint=${err.hint}`);
+  return parts.join(' | ');
 }
 
 function formatSupabaseError(
-  err: { message?: string; code?: string; details?: string } | null | undefined,
+  err: SupabaseRawError | null | undefined,
   context: string
 ): string {
   if (!err) return `Error desconocido al ${context}.`;
   const code = err.code || '';
   const msg = err.message || '';
+  const details = err.details || '';
+  const hint = err.hint || '';
 
-  if (code === '23505') {
-    return `No se pudo ${context}: ya existe un registro con el mismo código o identificador en Supabase.`;
+  console.error(`[DEMAC Supabase Error] al ${context}:`, {
+    code: code || null,
+    message: msg || null,
+    details: details || null,
+    hint: hint || null,
+    raw: err,
+  });
+
+  const rawDiag = buildRawSupabaseDiagnostic(err);
+  const diagSuffix = rawDiag ? ` [${rawDiag}]` : '';
+
+  if (code === '23502') {
+    return `Falta un campo obligatorio (NOT NULL) en Supabase al ${context}${diagSuffix}.`;
   }
-  if (code === '42501' || msg.toLowerCase().includes('row-level security') || msg.toLowerCase().includes('permission')) {
-    return `Permiso denegado en Supabase al ${context}. Verifique las políticas RLS de la tabla.`;
+  if (code === '23503') {
+    return `Referencia o clave foránea inválida en Supabase al ${context}${diagSuffix}.`;
+  }
+  if (code === '23505') {
+    return `Ya existe un registro con el mismo código o identificador en Supabase al ${context}${diagSuffix}.`;
+  }
+  if (isSupabaseRlsError(err)) {
+    const rlsHint = msg.toLowerCase().includes('row-level security')
+      ? 'Política RLS bloqueando la operación'
+      : 'Permiso denegado (42501 / GRANT o RLS)';
+    return `${rlsHint} al ${context}${diagSuffix}.`;
   }
   if (code === '42P01' || code === 'PGRST205') {
-    return `La tabla requerida no existe en Supabase al ${context}. Verifique el esquema SQL.`;
+    return `La tabla requerida no existe en Supabase al ${context}${diagSuffix}.`;
+  }
+  if (msg.toLowerCase().includes('invalid path specified in request url')) {
+    return `La URL de Supabase contiene una ruta inválida (por ejemplo /rest/v1). Configure exclusivamente https://PROJECT_REF.supabase.co al ${context}${diagSuffix}.`;
   }
   if (code === '42703' || code === 'PGRST204') {
-    return `Falta una columna en Supabase al ${context} (${msg}). Ejecute las sentencias ALTER TABLE del script SQL.`;
+    return `Falta una columna en Supabase al ${context}${diagSuffix}.`;
   }
-  return `Error en Supabase al ${context}: ${msg}`;
+  return `Error en Supabase al ${context}${diagSuffix}.`;
 }
 
 export function normalizeTarjetaTipo(rawTipo?: string): TarjetaTipo {
@@ -373,6 +431,15 @@ export async function loadDatabase(): Promise<{
   mode: StorageMode;
   cloudError?: string;
 }> {
+  const diag = diagnoseSupabaseConfig();
+  if (diag.blockingError) {
+    return {
+      db: loadLocalDatabase(),
+      mode: diag.source === 'none' ? 'local' : 'supabase',
+      cloudError: `${diag.blockingError} Mostrando último respaldo disponible en este dispositivo.`,
+    };
+  }
+
   const cfg = getSavedSupabaseConfig();
   if (!isSupabaseConfigured(cfg)) {
     return { db: loadLocalDatabase(), mode: 'local' };
@@ -384,7 +451,7 @@ export async function loadDatabase(): Promise<{
       db: loadLocalDatabase(),
       mode: 'supabase',
       cloudError:
-        'La configuración de Supabase no es válida. Verifique la URL y la clave Anon Key en Base de Datos.',
+        'La configuración de Supabase no es válida. Verifique que VITE_SUPABASE_URL sea https://PROJECT_REF.supabase.co y que la Publishable / Anon Key corresponda al mismo proyecto.',
     };
   }
 
@@ -563,13 +630,19 @@ export async function loadDatabase(): Promise<{
     };
 
     saveLocalDatabase(db);
+    const notices: string[] = [];
+    if (diag.source === 'env' && diag.startupWarning) {
+      notices.push(diag.startupWarning);
+    }
+    if (tableErrors.length > 0) {
+      notices.push(
+        `Tarjetas cargadas desde Supabase, pero hubo advertencias en tablas secundarias: ${tableErrors.join(' · ')}`
+      );
+    }
     return {
       db,
       mode: 'supabase',
-      cloudError:
-        tableErrors.length > 0
-          ? `Tarjetas cargadas desde Supabase, pero hubo advertencias en tablas secundarias: ${tableErrors.join(' · ')}`
-          : undefined,
+      cloudError: notices.length > 0 ? notices.join(' · ') : undefined,
     };
   } catch (err) {
     const detail = err instanceof Error ? err.message : 'Error de red';
@@ -581,21 +654,88 @@ export async function loadDatabase(): Promise<{
   }
 }
 
-export async function saveTarjetaToSupabase(tarjeta: TarjetaDemac): Promise<CloudWriteResult> {
+export async function saveTarjetaToSupabase(
+  tarjeta: TarjetaDemac,
+  options?: { isNew?: boolean }
+): Promise<CloudWriteResult> {
   const cfg = getSavedSupabaseConfig();
   const client = createSupabaseInstance(cfg);
   if (!client) {
     return { ok: false, message: 'Supabase no está configurado en este navegador.' };
   }
+  const row = mapTarjetaToRow(tarjeta);
+  const toRaw = (e: SupabaseRawError): SupabaseRawError => ({
+    code: e.code,
+    message: e.message,
+    details: e.details,
+    hint: e.hint,
+  });
+
   try {
+    if (options?.isNew === true) {
+      const { error } = await client.from('demac_tarjetas').insert(row);
+      if (error) {
+        console.error('[DEMAC saveTarjetaToSupabase INSERT failed]', {
+          id: row.id,
+          codigo: row.codigo,
+          tipo: row.tipo,
+          fecha: row.fecha,
+          estado: row.estado,
+          error: toRaw(error),
+        });
+        return {
+          ok: false,
+          message: formatSupabaseError(error, 'guardar la tarjeta en demac_tarjetas'),
+          isRlsError: isSupabaseRlsError(error),
+          rawError: toRaw(error),
+        };
+      }
+      return { ok: true };
+    }
+
+    if (options?.isNew === false) {
+      const { data, error } = await client
+        .from('demac_tarjetas')
+        .update(row)
+        .eq('id', tarjeta.id)
+        .select('id');
+      if (error) {
+        console.error('[DEMAC saveTarjetaToSupabase UPDATE failed]', {
+          id: row.id,
+          codigo: row.codigo,
+          error: toRaw(error),
+        });
+        return {
+          ok: false,
+          message: formatSupabaseError(error, 'actualizar la tarjeta en demac_tarjetas'),
+          isRlsError: isSupabaseRlsError(error),
+          rawError: toRaw(error),
+        };
+      }
+      if (data && data.length > 0) {
+        return { ok: true };
+      }
+    }
+
     const { error } = await client
       .from('demac_tarjetas')
-      .upsert(mapTarjetaToRow(tarjeta), { onConflict: 'id' });
+      .upsert(row, { onConflict: 'id' });
     if (error) {
-      return { ok: false, message: formatSupabaseError(error, 'guardar la tarjeta en demac_tarjetas') };
+      console.error('[DEMAC saveTarjetaToSupabase UPSERT failed]', {
+        id: row.id,
+        codigo: row.codigo,
+        error: toRaw(error),
+      });
+      return {
+        ok: false,
+        message: formatSupabaseError(error, 'guardar la tarjeta en demac_tarjetas'),
+        isRlsError: isSupabaseRlsError(error),
+        rawError: toRaw(error),
+      };
     }
     return { ok: true };
   } catch (err) {
+    console.error('[DEMAC saveTarjetaToSupabase Network/Exception]', err);
     return {
       ok: false,
       message:
@@ -614,7 +754,13 @@ export async function saveAreaToSupabase(area: AreaPlanta): Promise<CloudWriteRe
     const { error } = await client
       .from('demac_areas')
       .upsert(mapAreaToRow(area), { onConflict: 'id' });
-    if (error) return { ok: false, message: formatSupabaseError(error, 'guardar el área') };
+    if (error) {
+      return {
+        ok: false,
+        message: formatSupabaseError(error, 'guardar el área'),
+        isRlsError: isSupabaseRlsError(error),
+      };
+    }
     return { ok: true };
   } catch (err) {
     return {
@@ -632,7 +778,13 @@ export async function saveEquipoToSupabase(equipo: EquipoPlanta): Promise<CloudW
     const { error } = await client
       .from('demac_equipos')
       .upsert(mapEquipoToRow(equipo), { onConflict: 'id' });
-    if (error) return { ok: false, message: formatSupabaseError(error, 'guardar el equipo') };
+    if (error) {
+      return {
+        ok: false,
+        message: formatSupabaseError(error, 'guardar el equipo'),
+        isRlsError: isSupabaseRlsError(error),
+      };
+    }
     return { ok: true };
   } catch (err) {
     return {
@@ -650,7 +802,13 @@ export async function saveMejoraToSupabase(mejora: MejoraDemac): Promise<CloudWr
     const { error } = await client
       .from('demac_mejoras')
       .upsert(mapMejoraToRow(mejora), { onConflict: 'id' });
-    if (error) return { ok: false, message: formatSupabaseError(error, 'guardar la mejora') };
+    if (error) {
+      return {
+        ok: false,
+        message: formatSupabaseError(error, 'guardar la mejora'),
+        isRlsError: isSupabaseRlsError(error),
+      };
+    }
     return { ok: true };
   } catch (err) {
     return {
@@ -668,7 +826,13 @@ export async function saveEstandarLilaToSupabase(estandar: EstandarLila): Promis
     const { error } = await client
       .from('demac_lila_estandares')
       .upsert(mapEstandarLilaToRow(estandar), { onConflict: 'id' });
-    if (error) return { ok: false, message: formatSupabaseError(error, 'guardar el estándar LILA') };
+    if (error) {
+      return {
+        ok: false,
+        message: formatSupabaseError(error, 'guardar el estándar LILA'),
+        isRlsError: isSupabaseRlsError(error),
+      };
+    }
     return { ok: true };
   } catch (err) {
     return {
@@ -688,7 +852,13 @@ export async function saveEjecucionLilaToSupabase(
     const { error } = await client
       .from('demac_lila_ejecuciones')
       .upsert(mapEjecucionLilaToRow(ejecucion), { onConflict: 'id' });
-    if (error) return { ok: false, message: formatSupabaseError(error, 'guardar la ejecución LILA') };
+    if (error) {
+      return {
+        ok: false,
+        message: formatSupabaseError(error, 'guardar la ejecución LILA'),
+        isRlsError: isSupabaseRlsError(error),
+      };
+    }
     return { ok: true };
   } catch (err) {
     return {
@@ -787,7 +957,11 @@ export async function deleteRecordFromSupabase(
   try {
     const { error } = await client.from(table).delete().eq('id', id);
     if (error) {
-      return { ok: false, message: formatSupabaseError(error, `eliminar el registro en ${table}`) };
+      return {
+        ok: false,
+        message: formatSupabaseError(error, `eliminar el registro en ${table}`),
+        isRlsError: isSupabaseRlsError(error),
+      };
     }
     return { ok: true };
   } catch (err) {

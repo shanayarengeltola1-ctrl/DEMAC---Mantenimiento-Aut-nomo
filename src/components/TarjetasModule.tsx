@@ -69,8 +69,13 @@ interface TarjetasModuleProps {
   testMode?: boolean;
   preOpenCreateTipo?: TarjetaTipo | null;
   onClearPreOpen: () => void;
-  onSaveTarjeta: (tarjeta: TarjetaDemac) => Promise<{ ok: boolean; error?: string }> | void;
-  onDeleteTarjeta: (id: string) => Promise<{ ok: boolean; error?: string }> | void;
+  onSaveTarjeta: (
+    tarjeta: TarjetaDemac
+  ) => Promise<{ ok: boolean; error?: string; isRlsError?: boolean }> | void;
+  onDeleteTarjeta: (
+    id: string
+  ) => Promise<{ ok: boolean; error?: string; isRlsError?: boolean }> | void;
+  onOpenRlsHelp?: () => void;
 }
 
 const ESTADOS: TarjetaEstado[] = ['Pendiente', 'En proceso', 'Solucionado'];
@@ -101,6 +106,7 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
   onClearPreOpen,
   onSaveTarjeta,
   onDeleteTarjeta,
+  onOpenRlsHelp,
 }) => {
   const [search, setSearch] = useState('');
   const [filterTipo, setFilterTipo] = useState<'ALL' | TarjetaTipo>('ALL');
@@ -110,6 +116,7 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formError, setFormError] = useState('');
+  const [formErrorIsRls, setFormErrorIsRls] = useState(false);
   const [saving, setSaving] = useState(false);
   const [detailCard, setDetailCard] = useState<TarjetaDemac | null>(null);
   const [deleteConfirmCard, setDeleteConfirmCard] = useState<TarjetaDemac | null>(null);
@@ -197,6 +204,7 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
 
       setEditingId(null);
       setFormError('');
+      setFormErrorIsRls(false);
       setTipo(forcedTipo);
       setCodigo(nextCode);
       setFecha(today);
@@ -234,6 +242,7 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
   const openEditForm = (card: TarjetaDemac) => {
     setEditingId(card.id);
     setFormError('');
+    setFormErrorIsRls(false);
     setTipo(card.tipo);
     setCodigo(card.codigo);
     setFecha(card.fecha);
@@ -292,6 +301,7 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
     e.preventDefault();
     if (saving) return;
     setFormError('');
+    setFormErrorIsRls(false);
 
     const cleanCodigo = codigo.trim();
     const cleanFecha = fecha.trim();
@@ -404,6 +414,9 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
       const result = await onSaveTarjeta(record);
       if (result && !result.ok) {
         setFormError(result.error || 'No se pudo guardar la tarjeta en Supabase.');
+        setFormErrorIsRls(
+          Boolean(result.isRlsError || (result.error || '').toLowerCase().includes('rls'))
+        );
         return;
       }
       setFormOpen(false);
@@ -894,10 +907,21 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
               {formError && (
                 <div
                   role="alert"
-                  className="p-3 rounded-lg bg-red-50 border border-red-300 text-xs text-red-700 font-semibold flex items-center gap-2"
+                  className="p-3 rounded-lg bg-red-50 border border-red-300 text-xs text-red-700 font-semibold flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
                 >
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{formError}</span>
+                  <div className="flex items-start sm:items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
+                    <span>{formError}</span>
+                  </div>
+                  {(formErrorIsRls || formError.toLowerCase().includes('rls')) && onOpenRlsHelp && (
+                    <button
+                      type="button"
+                      onClick={onOpenRlsHelp}
+                      className="px-2.5 py-1 rounded bg-red-100 hover:bg-red-200 border border-red-300 text-red-900 font-semibold whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+                    >
+                      Ver solución SQL (RLS)
+                    </button>
+                  )}
                 </div>
               )}
 

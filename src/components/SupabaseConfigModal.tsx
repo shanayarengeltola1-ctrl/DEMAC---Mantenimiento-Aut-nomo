@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   Cloud,
@@ -8,19 +8,29 @@ import {
   Check,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   clearSupabaseConfig,
+  diagnoseSupabaseConfig,
   getSavedSupabaseConfig,
+  hasEnvSupabaseConfig,
+  inspectSupabaseUrl,
+  isForbiddenSecretSupabaseKey,
   saveSupabaseConfig,
+  SUPABASE_RLS_FIX_SQL,
   SUPABASE_SQL_SCHEMA,
+  SupabaseTableCheckResult,
   testSupabaseConnection,
+  testTarjetaWriteAndRead,
+  WriteReadDiagnosticResult,
 } from '../services/supabaseClient';
 import { syncFullDatabaseToSupabase } from '../services/storageService';
 import { DemacDatabase, StorageMode } from '../types/demac';
 
 interface SupabaseConfigModalProps {
   open: boolean;
+  focusRls?: boolean;
   storageMode: StorageMode;
   db: DemacDatabase;
   onClose: () => void;
@@ -30,6 +40,7 @@ interface SupabaseConfigModalProps {
 
 export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
   open,
+  focusRls = false,
   storageMode,
   db,
   onClose,
@@ -41,9 +52,19 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
   const [anonKey, setAnonKey] = useState(initial.anonKey);
   const [bucket, setBucket] = useState(initial.bucket || 'demac-fotos');
   const [testing, setTesting] = useState(false);
+  const [testingWrite, setTestingWrite] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [statusMsg, setStatusMsg] = useState<{
+    ok: boolean;
+    text: string;
+    tableResults?: SupabaseTableCheckResult[];
+  } | null>(null);
+  const [writeDiag, setWriteDiag] = useState<WriteReadDiagnosticResult | null>(null);
+  const [copiedDiag, setCopiedDiag] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
+  const [copiedRlsSql, setCopiedRlsSql] = useState(false);
+  const rlsSectionRef = useRef<HTMLDivElement | null>(null);
+  const currentDiagnostic = open ? diagnoseSupabaseConfig() : null;
 
   useEffect(() => {
     if (open) {
@@ -52,21 +73,81 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
       setAnonKey(current.anonKey);
       setBucket(current.bucket || 'demac-fotos');
       setStatusMsg(null);
+      setWriteDiag(null);
+      setCopiedDiag(false);
+      if (focusRls) {
+        setTimeout(() => {
+          rlsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 80);
+      }
     }
-  }, [open]);
+  }, [open, focusRls]);
 
   if (!open) return null;
 
   const handleTestAndSave = async () => {
     setTesting(true);
     setStatusMsg(null);
-    const cfg = { url: url.trim(), anonKey: anonKey.trim(), bucket: bucket.trim() || 'demac-fotos' };
-    saveSupabaseConfig(cfg);
+    const inspected = inspectSupabaseUrl(url);
+    const cleanUrl = inspected.isValid ? inspected.normalizedUrl : url.trim().replace(/\/+$/, '');
+    if (inspected.isValid && inspected.hadExtraPath) {
+      setUrl(cleanUrl);
+    }
+    const cfg = {
+      url: cleanUrl,
+      anonKey: anonKey.trim(),
+      bucket: bucket.trim() || 'demac-fotos',
+    };
+    if (inspected.isValid && !isForbiddenSecretSupabaseKey(cfg.anonKey)) {
+      saveSupabaseConfig(cfg);
+    }
     const res = await testSupabaseConnection(cfg);
-    setStatusMsg({ ok: res.ok, text: res.message });
+    setStatusMsg({ ok: res.ok, text: res.message, tableResults: res.tableResults });
     setTesting(false);
     if (res.ok) {
       await onConfigUpdated();
+    }
+  };
+
+  const handleTestWriteRead = async () => {
+    setTestingWrite(true);
+    setWriteDiag(null);
+    setCopiedDiag(false);
+    const inspected = inspectSupabaseUrl(url);
+    const cleanUrl = inspected.isValid ? inspected.normalizedUrl : url.trim().replace(/\/+$/, '');
+    const cfg = {
+      url: cleanUrl,
+      anonKey: anonKey.trim(),
+      bucket: bucket.trim() || 'demac-fotos',
+    };
+    const res = await testTarjetaWriteAndRead(cfg);
+    setWriteDiag(res);
+    setTestingWrite(false);
+  };
+
+  const handleCopyDiagnostic = async () => {
+    const parts: string[] = [];
+    if (writeDiag?.reportText) {
+      parts.push(writeDiag.reportText);
+    }
+    if (statusMsg) {
+      parts.push(
+        [
+          `=== VERIFICACIÓN DE CONEXIÓN ===`,
+          `Resultado: ${statusMsg.ok ? 'OK' : 'ERROR'}`,
+          `Mensaje: ${statusMsg.text}`,
+          ...(statusMsg.tableResults || []).map((t) => `  ${t.table}: ${t.ok ? 'OK' : t.detail}`),
+        ].join('\n')
+      );
+    }
+    const text = parts.join('\n\n');
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedDiag(true);
+      setTimeout(() => setCopiedDiag(false), 2000);
+    } catch {
+      // Ignore clipboard permission failure
     }
   };
 
@@ -98,6 +179,16 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
       await navigator.clipboard.writeText(SUPABASE_SQL_SCHEMA);
       setCopiedSql(true);
       setTimeout(() => setCopiedSql(false), 2000);
+    } catch {
+      // Ignore clipboard permission failure
+    }
+  };
+
+  const handleCopyRlsSql = async () => {
+    try {
+      await navigator.clipboard.writeText(SUPABASE_RLS_FIX_SQL);
+      setCopiedRlsSql(true);
+      setTimeout(() => setCopiedRlsSql(false), 2000);
     } catch {
       // Ignore clipboard permission failure
     }
@@ -151,20 +242,160 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
             />
           </div>
 
+          {(currentDiagnostic?.blockingError || currentDiagnostic?.startupWarning) && (
+            <div className="p-3.5 rounded-lg border border-amber-300 bg-amber-50 text-xs text-amber-950 flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <span>{currentDiagnostic.blockingError || currentDiagnostic.startupWarning}</span>
+            </div>
+          )}
+
+          {/* Diagnóstico real INSERT + SELECT en demac_tarjetas */}
+          <div className="p-4 rounded-lg border border-emerald-200 bg-emerald-50/50 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold text-[#14532D]">
+                  Diagnóstico real en public.demac_tarjetas (INSERT + SELECT)
+                </p>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Inserta un registro de prueba identificado, confirma su lectura con SELECT y solo lo elimina tras verificar su creación.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleTestWriteRead}
+                disabled={testingWrite || !url.trim() || !anonKey.trim()}
+                className="px-3.5 py-2 bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                {testingWrite ? 'Probando INSERT + SELECT...' : 'Probar inserción (INSERT + SELECT)'}
+              </button>
+            </div>
+
+            {writeDiag && (
+              <div
+                className={`p-3.5 rounded-lg border text-xs space-y-2.5 ${
+                  writeDiag.ok
+                    ? 'bg-white border-emerald-300 text-emerald-950'
+                    : 'bg-red-50 border-red-300 text-red-950'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    {writeDiag.ok ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+                    )}
+                    <span className="font-semibold">{writeDiag.message}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyDiagnostic}
+                    className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 rounded inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    {copiedDiag ? (
+                      <Check className="w-3.5 h-3.5 text-[#15803D]" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedDiag ? 'Diagnóstico copiado' : 'Copiar diagnóstico'}</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-[11px] font-mono">
+                  <div className="px-2.5 py-1.5 rounded bg-slate-50 border border-slate-200 flex items-center justify-between">
+                    <span>INSERT:</span>
+                    <strong className={writeDiag.insertOk ? 'text-emerald-700' : 'text-red-700'}>
+                      {writeDiag.insertOk ? 'OK' : 'FALLÓ'}
+                    </strong>
+                  </div>
+                  <div className="px-2.5 py-1.5 rounded bg-slate-50 border border-slate-200 flex items-center justify-between">
+                    <span>SELECT:</span>
+                    <strong className={writeDiag.selectOk ? 'text-emerald-700' : 'text-red-700'}>
+                      {writeDiag.selectOk ? 'OK' : writeDiag.insertOk ? 'FALLÓ' : 'NO EJECUTADO'}
+                    </strong>
+                  </div>
+                  <div className="px-2.5 py-1.5 rounded bg-slate-50 border border-slate-200 flex items-center justify-between">
+                    <span>Limpieza:</span>
+                    <strong
+                      className={
+                        writeDiag.cleanupOk
+                          ? 'text-emerald-700'
+                          : writeDiag.selectOk
+                            ? 'text-amber-700'
+                            : 'text-slate-500'
+                      }
+                    >
+                      {writeDiag.cleanupOk
+                        ? 'OK'
+                        : writeDiag.selectOk
+                          ? 'PENDIENTE'
+                          : 'OMITIDA'}
+                    </strong>
+                  </div>
+                </div>
+
+                {writeDiag.rawError && (
+                  <pre className="p-2.5 rounded bg-slate-900 text-slate-100 text-[11px] font-mono overflow-x-auto whitespace-pre-wrap">
+                    {[
+                      `Paso: ${writeDiag.rawError.step}`,
+                      `code: ${writeDiag.rawError.code || 'N/A'}`,
+                      `message: ${writeDiag.rawError.message || 'N/A'}`,
+                      `details: ${writeDiag.rawError.details || 'N/A'}`,
+                      `hint: ${writeDiag.rawError.hint || 'N/A'}`,
+                    ].join('\n')}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
+
           {statusMsg && (
             <div
-              className={`p-3.5 rounded-lg border text-xs flex items-start gap-2.5 ${
+              className={`p-3.5 rounded-lg border text-xs space-y-2 ${
                 statusMsg.ok
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                   : 'bg-amber-50 border-amber-200 text-amber-900'
               }`}
             >
-              {statusMsg.ok ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-              ) : (
-                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="flex items-start gap-2.5">
+                  {statusMsg.ok ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  )}
+                  <span>{statusMsg.text}</span>
+                </div>
+                {!writeDiag && (
+                  <button
+                    type="button"
+                    onClick={handleCopyDiagnostic}
+                    className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 rounded inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    {copiedDiag ? (
+                      <Check className="w-3.5 h-3.5 text-[#15803D]" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedDiag ? 'Diagnóstico copiado' : 'Copiar diagnóstico'}</span>
+                  </button>
+                )}
+              </div>
+              {statusMsg.tableResults && statusMsg.tableResults.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1 pl-6">
+                  {statusMsg.tableResults.map((t) => (
+                    <div
+                      key={t.table}
+                      className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-white/80 border border-slate-200 font-mono text-[11px]"
+                    >
+                      <span className="truncate">{t.table}</span>
+                      <span className={t.ok ? 'text-emerald-700 font-bold' : 'text-red-700 font-bold'}>
+                        {t.ok ? 'OK' : t.detail}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               )}
-              <span>{statusMsg.text}</span>
             </div>
           )}
 
@@ -184,15 +415,20 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Clave Pública Anon Key (VITE_SUPABASE_ANON_KEY)
+                Clave Pública Publishable / Anon Key (VITE_SUPABASE_ANON_KEY)
               </label>
               <input
                 type="password"
                 value={anonKey}
                 onChange={(e) => setAnonKey(e.target.value)}
-                placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                placeholder="sb_publishable_... o eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:border-[#14532D] focus:outline-none font-mono"
               />
+              <p className="text-[11px] text-slate-500 mt-1">
+                {hasEnvSupabaseConfig()
+                  ? 'Variables de entorno VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY detectadas en la aplicación.'
+                  : 'Use únicamente la clave pública (Publishable Key o Anon Key); nunca utilice service_role ni sb_secret_.'}
+              </p>
             </div>
 
             <div>
@@ -238,10 +474,41 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
             </div>
           </div>
 
+          <div
+            ref={rlsSectionRef}
+            className={`pt-4 border-t border-slate-200 space-y-2.5 rounded-lg ${
+              focusRls ? 'p-4 bg-amber-50/70 border border-amber-300' : ''
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
+                <p className="text-xs font-bold text-[#14532D]">
+                  Políticas RLS para guardar tarjetas en demac_tarjetas (SQL Editor)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCopyRlsSql}
+                className="px-2.5 py-1 text-xs font-semibold text-white bg-[#15803D] hover:bg-[#166534] rounded inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {copiedRlsSql ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedRlsSql ? 'SQL RLS copiado' : 'Copiar SQL de políticas RLS'}</span>
+              </button>
+            </div>
+            <p className="text-xs text-slate-600">
+              Si aparece <strong>Permiso denegado (RLS)</strong> al guardar o editar tarjetas, ejecute este script en{' '}
+              <strong>Supabase → SQL Editor</strong>. Habilita lectura, inserción, edición y borrado para el acceso directo de planta sin modificar sus datos existentes.
+            </p>
+            <pre className="p-3 rounded-lg bg-slate-900 text-slate-200 text-[11px] font-mono overflow-x-auto max-h-44">
+              {SUPABASE_RLS_FIX_SQL}
+            </pre>
+          </div>
+
           <div className="pt-4 border-t border-slate-200 space-y-2">
             <div className="flex items-center justify-between">
               <p className="text-xs font-semibold text-[#14532D]">
-                Script SQL de tablas compartidas (sin autenticación requerida)
+                Script SQL completo de tablas y políticas (instalación nueva)
               </p>
               <button
                 type="button"

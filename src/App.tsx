@@ -60,6 +60,7 @@ const MODULE_LABELS: Record<ModuleKey, string> = {
 export interface CrudActionResult {
   ok: boolean;
   error?: string;
+  isRlsError?: boolean;
 }
 
 const TEST_MODE_STORAGE_KEY = 'demac_ariztia_test_mode_v1';
@@ -68,6 +69,7 @@ export default function App() {
   const [activeModule, setActiveModule] = useState<ModuleKey>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsFocusRls, setSettingsFocusRls] = useState(false);
   const [testAdminOpen, setTestAdminOpen] = useState(false);
   const [testMode, setTestMode] = useState<boolean>(() => {
     try {
@@ -132,7 +134,7 @@ export default function App() {
         if (!res.ok) {
           const msg = res.message || 'No se pudo guardar el cambio en Supabase.';
           setCloudNotice(msg);
-          return { ok: false, error: msg };
+          return { ok: false, error: msg, isRlsError: res.isRlsError };
         }
         setCloudNotice(null);
       }
@@ -145,8 +147,9 @@ export default function App() {
 
   // Handlers CRUD conectados directamente a Supabase (y respaldo local cuando corresponde)
   const handleSaveTarjeta = async (tarjeta: TarjetaDemac): Promise<CrudActionResult> => {
+    const isNew = !db.tarjetas.some((t) => t.id === tarjeta.id);
     return executeCloudWrite(
-      () => saveTarjetaToSupabase(tarjeta),
+      () => saveTarjetaToSupabase(tarjeta, { isNew }),
       (prev) => {
         const exists = prev.tarjetas.some((t) => t.id === tarjeta.id);
         return {
@@ -354,7 +357,10 @@ export default function App() {
         storageMode={storageMode}
         loadingDb={loadingDb}
         onRefreshDb={() => void refreshDatabase()}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => {
+          setSettingsFocusRls(false);
+          setSettingsOpen(true);
+        }}
         testMode={testMode}
         testRecordsCount={testRecordsCount}
         onOpenTestAdmin={() => setTestAdminOpen(true)}
@@ -399,6 +405,18 @@ export default function App() {
               </span>
             </div>
             <div className="flex items-center gap-3 shrink-0">
+              {cloudNotice.toLowerCase().includes('rls') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsFocusRls(true);
+                    setSettingsOpen(true);
+                  }}
+                  className="font-semibold text-red-900 bg-red-100 hover:bg-red-200 px-2.5 py-1 rounded border border-red-300 cursor-pointer"
+                >
+                  Ver solución SQL (RLS)
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void refreshDatabase()}
@@ -499,6 +517,10 @@ export default function App() {
                   onClearPreOpen={() => setPreOpenCardTipo(null)}
                   onSaveTarjeta={handleSaveTarjeta}
                   onDeleteTarjeta={handleDeleteTarjeta}
+                  onOpenRlsHelp={() => {
+                    setSettingsFocusRls(true);
+                    setSettingsOpen(true);
+                  }}
                 />
               )}
               {activeModule === 'fdc' && (
@@ -511,6 +533,10 @@ export default function App() {
                   onClearPreOpen={() => setPreOpenCardTipo(null)}
                   onSaveTarjeta={handleSaveTarjeta}
                   onDeleteTarjeta={handleDeleteTarjeta}
+                  onOpenRlsHelp={() => {
+                    setSettingsFocusRls(true);
+                    setSettingsOpen(true);
+                  }}
                 />
               )}
               {activeModule === 'registro-general' && (
@@ -523,6 +549,10 @@ export default function App() {
                   onClearPreOpen={() => setPreOpenCardTipo(null)}
                   onSaveTarjeta={handleSaveTarjeta}
                   onDeleteTarjeta={handleDeleteTarjeta}
+                  onOpenRlsHelp={() => {
+                    setSettingsFocusRls(true);
+                    setSettingsOpen(true);
+                  }}
                 />
               )}
               {activeModule === 'mejoras' && (
@@ -560,9 +590,13 @@ export default function App() {
 
       <SupabaseConfigModal
         open={settingsOpen}
+        focusRls={settingsFocusRls}
         storageMode={storageMode}
         db={db}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsFocusRls(false);
+        }}
         onConfigUpdated={refreshDatabase}
         onResetLocalSeed={() => {
           const fresh = clearLocalDatabase();
