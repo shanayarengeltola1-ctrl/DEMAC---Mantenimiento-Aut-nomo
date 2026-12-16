@@ -120,9 +120,10 @@ create table if not exists public.demac_lila_ejecuciones (
 );
 `;
 
-export const SUPABASE_RLS_FIX_SQL = `-- Migración compatible + Políticas RLS para DEMAC (roles anon y authenticated)
+export const SUPABASE_RLS_FIX_SQL = `-- Migración compatible + Políticas RLS + Supabase Realtime para DEMAC (roles anon y authenticated)
 -- Mantiene RLS activado, no elimina registros reales y evita duplicar políticas existentes.
 -- En demac_tarjetas, DELETE se restringe únicamente a registros de prueba (es_prueba = true).
+-- Habilita REPLICA IDENTITY FULL y publicación supabase_realtime para las 6 tablas DEMAC.
 -- Ejecutar en Supabase -> SQL Editor
 
 alter table public.demac_tarjetas add column if not exists es_prueba boolean not null default false;
@@ -130,7 +131,11 @@ alter table public.demac_tarjetas add column if not exists es_prueba boolean not
 update public.demac_tarjetas
 set es_prueba = true
 where es_prueba = false
-  and (id like 'test\\_%' escape '\\' or id like 'diag\\_probe\\_%' escape '\\');
+  and (
+    id like 'test\\_%' escape '\\'
+    or id like 'diag\\_probe\\_%' escape '\\'
+    or codigo ilike 'TEST-DIAG-%'
+  );
 
 grant usage on schema public to anon, authenticated;
 grant select, insert, update, delete on table
@@ -265,6 +270,34 @@ begin
         end if;
       end if;
     end loop;
+  end loop;
+end $$;
+
+-- Habilitar Supabase Realtime y REPLICA IDENTITY FULL en las 6 tablas DEMAC (idempotente)
+do $$
+declare
+  tbl text;
+  rt_tables text[] := array[
+    'demac_areas',
+    'demac_equipos',
+    'demac_tarjetas',
+    'demac_mejoras',
+    'demac_lila_estandares',
+    'demac_lila_ejecuciones'
+  ];
+begin
+  foreach tbl in array rt_tables loop
+    execute format('alter table public.%I replica identity full;', tbl);
+    if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+       and not exists (
+         select 1
+         from pg_publication_tables
+         where pubname = 'supabase_realtime'
+           and schemaname = 'public'
+           and tablename = tbl
+       ) then
+      execute format('alter publication supabase_realtime add table public.%I;', tbl);
+    end if;
   end loop;
 end $$;
 
@@ -676,15 +709,64 @@ export function createSupabaseInstance(config?: SupabaseConfig): SupabaseClient 
         autoRefreshToken: false,
         detectSessionInUrl: false,
       },
+      realtime: {
+        params: {
+          eventsPerSecond: 10,
+        },
+      },
     });
   } catch {
     return null;
   }
 }
 
+export async function testSupabaseRealtimeSubscription(
+  client: SupabaseClient
+): Promise<{ ok: boolean; detail: string }> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const channelName = `demac_rt_probe_${Date.now()}`;
+    const channel = client.channel(channelName);
+
+    const finish = (ok: boolean, detail: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void client.removeChannel(channel);
+      resolve({ ok, detail });
+    };
+
+    const timer = setTimeout(() => {
+      finish(false, 'Tiempo de espera agotado al conectar canal Supabase Realtime.');
+    }, 4500);
+
+    channel
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'demac_tarjetas' },
+        () => {
+          // Listener only used to verify subscription readiness
+        }
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          finish(true, 'Canal Supabase Realtime conectado (SUBSCRIBED).');
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          finish(false, `Canal Realtime devolvió estado ${status}.`);
+        }
+      });
+  });
+}
+
 export async function testSupabaseConnection(
   config: SupabaseConfig
-): Promise<{ ok: boolean; message: string; tableResults?: SupabaseTableCheckResult[] }> {
+): Promise<{
+  ok: boolean;
+  message: string;
+  tableResults?: SupabaseTableCheckResult[];
+  realtimeOk?: boolean;
+  realtimeDetail?: string;
+}> {
   const diag = diagnoseSupabaseConfig(config);
   if (diag.blockingError) {
     return { ok: false, message: diag.blockingError };
@@ -737,12 +819,20 @@ export async function testSupabaseConnection(
       };
     }
 
+    const rtCheck = await testSupabaseRealtimeSubscription(client);
+
+    const baseMsg = diag.startupWarning
+      ? `Conexión verificada en las 6 tablas. ${diag.startupWarning}`
+      : 'Conexión y consultas SELECT verificadas correctamente en las 6 tablas de Supabase.';
+
     return {
       ok: true,
-      message: diag.startupWarning
-        ? `Conexión verificada en las 6 tablas. ${diag.startupWarning}`
-        : 'Conexión y consultas SELECT verificadas correctamente en las 6 tablas de Supabase.',
+      message: rtCheck.ok
+        ? `${baseMsg} Realtime multiusuario activo.`
+        : `${baseMsg} Aviso Realtime: ${rtCheck.detail}`,
       tableResults: checks,
+      realtimeOk: rtCheck.ok,
+      realtimeDetail: rtCheck.detail,
     };
   } catch (err) {
     return {
@@ -846,12 +936,14 @@ export async function testTarjetaWriteAndRead(
   };
 
   try {
+    let usedEsPruebaColumn = true;
     let insertRes = await client.from('demac_tarjetas').insert(probeRow);
     if (
       insertRes.error &&
       (insertRes.error.code === '42703' || insertRes.error.code === 'PGRST204') &&
       (insertRes.error.message || '').toLowerCase().includes('es_prueba')
     ) {
+      usedEsPruebaColumn = false;
       const { es_prueba: _omit, ...fallbackRow } = probeRow;
       insertRes = await client.from('demac_tarjetas').insert(fallbackRow);
     }
@@ -882,6 +974,7 @@ export async function testTarjetaWriteAndRead(
         },
         reportText: formatReport([
           `Registro prueba: ${probeCode} (${probeId})`,
+          `Marca de prueba solicitada: es_prueba=true`,
           `Paso 1 (INSERT): FALLÓ`,
           `  code: ${e.code || 'N/A'}`,
           `  message: ${e.message || 'N/A'}`,
@@ -895,15 +988,23 @@ export async function testTarjetaWriteAndRead(
 
     const selectRes = await client
       .from('demac_tarjetas')
-      .select('id, codigo, tipo, fecha, estado')
+      .select(
+        usedEsPruebaColumn
+          ? 'id, codigo, tipo, fecha, estado, es_prueba'
+          : 'id, codigo, tipo, fecha, estado'
+      )
       .eq('id', probeId)
       .maybeSingle();
 
+    const selectedRow = selectRes.data as
+      | { id?: string; codigo?: string; es_prueba?: boolean }
+      | null;
+
     const confirmedCreated =
       !selectRes.error &&
-      Boolean(selectRes.data) &&
-      selectRes.data?.id === probeId &&
-      selectRes.data?.codigo === probeCode;
+      Boolean(selectedRow) &&
+      selectedRow?.id === probeId &&
+      selectedRow?.codigo === probeCode;
 
     if (!confirmedCreated) {
       const e = selectRes.error;
@@ -941,6 +1042,7 @@ export async function testTarjetaWriteAndRead(
             },
         reportText: formatReport([
           `Registro prueba: ${probeCode} (${probeId})`,
+          `Marca de prueba: ${usedEsPruebaColumn ? 'es_prueba=true' : 'pendiente migración es_prueba'}`,
           `Paso 1 (INSERT): OK`,
           `Paso 2 (SELECT): FALLÓ`,
           `  code: ${e?.code || 'N/A'}`,
@@ -952,13 +1054,15 @@ export async function testTarjetaWriteAndRead(
       };
     }
 
+    const esPruebaConfirmed = usedEsPruebaColumn && selectedRow?.es_prueba === true;
+
     // Eliminar únicamente después de confirmar por SELECT que fue creado por esta prueba
     const deleteRes = await client.from('demac_tarjetas').delete().eq('id', probeId);
     if (deleteRes.error) {
       const de = deleteRes.error;
-      const msg = `INSERT y SELECT confirmados en public.demac_tarjetas (${probeCode}). Limpieza automática bloqueada [code=${
-        de.code || 'N/A'
-      } | message=${de.message}].`;
+      const msg = `INSERT y SELECT confirmados en public.demac_tarjetas (${probeCode}${
+        esPruebaConfirmed ? ', es_prueba = true' : ''
+      }). Limpieza automática bloqueada [code=${de.code || 'N/A'} | message=${de.message}].`;
       return {
         ok: true,
         insertOk: true,
@@ -976,6 +1080,7 @@ export async function testTarjetaWriteAndRead(
         },
         reportText: formatReport([
           `Registro prueba: ${probeCode} (${probeId})`,
+          `Identificado en BD: ${esPruebaConfirmed ? 'es_prueba = true' : 'falta columna es_prueba (ejecute migración SQL)'}`,
           `Paso 1 (INSERT): OK`,
           `Paso 2 (SELECT): OK (confirmado id=${probeId}, codigo=${probeCode})`,
           `Limpieza (DELETE): PENDIENTE / SIN PERMISO`,
@@ -992,9 +1097,12 @@ export async function testTarjetaWriteAndRead(
       cleanupOk: true,
       probeId,
       probeCode,
-      message: `INSERT y SELECT verificados correctamente en public.demac_tarjetas (${probeCode}) y registro de prueba eliminado tras confirmar su creación.`,
+      message: usedEsPruebaColumn
+        ? `INSERT y SELECT verificados correctamente en public.demac_tarjetas (${probeCode}, es_prueba = true) y registro de prueba eliminado tras confirmar su creación.`
+        : `INSERT y SELECT verificados (${probeCode}), pero falta la columna es_prueba en Supabase. Ejecute el SQL de políticas RLS y migración en SQL Editor.`,
       reportText: formatReport([
         `Registro prueba: ${probeCode} (${probeId})`,
+        `Identificado en BD: ${esPruebaConfirmed ? 'es_prueba = true' : 'falta columna es_prueba (ejecute migración SQL)'}`,
         `Paso 1 (INSERT): OK`,
         `Paso 2 (SELECT): OK (confirmado id=${probeId}, codigo=${probeCode})`,
         `Limpieza (DELETE): OK (eliminado tras confirmar creación)`,

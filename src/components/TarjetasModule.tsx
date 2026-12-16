@@ -631,7 +631,133 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
 
       {/* Listado de tarjetas */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden no-print">
-        <div className="overflow-x-auto">
+        {/* Vista móvil en tarjetas (sin scroll horizontal ocultando botones) */}
+        <div className="md:hidden divide-y divide-slate-200">
+          {filteredCards.map((card) => {
+            const lilaBadges = getLilaShortBadges(card.lila);
+            const fdcLilaItems = getFdcCardLilaDisplayList(card);
+            const resolvedUb =
+              card.ubicacion ||
+              (card.tipo === 'FDC' ? card.ubicacionFuente : card.lugarDificilAcceso);
+            const esTarjetaPrueba = isTestTarjeta(card);
+
+            return (
+              <div key={card.id} className="p-4 space-y-2.5 bg-white">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`inline-block w-2 h-2 rounded-full ${
+                          card.tipo === 'LDA' ? 'bg-[#14532D]' : 'bg-[#22C55E]'
+                        }`}
+                      />
+                      <span className="font-mono font-bold text-sm text-[#14532D]">
+                        {card.codigo}
+                      </span>
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        · {card.tipo}
+                      </span>
+                      {esTarjetaPrueba && (
+                        <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide rounded bg-amber-100 text-amber-800 border border-amber-200">
+                          Prueba
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] font-mono text-slate-500 mt-0.5">{card.fecha}</p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleAdvanceStatus(card)}
+                    className={`text-xs font-bold underline decoration-dotted underline-offset-4 cursor-pointer shrink-0 ${
+                      card.estado === 'Solucionado'
+                        ? 'text-[#15803D]'
+                        : card.estado === 'En proceso'
+                          ? 'text-amber-700'
+                          : 'text-red-700'
+                    }`}
+                  >
+                    {card.estado}
+                  </button>
+                </div>
+
+                <div className="text-xs text-slate-700">
+                  <p className="font-semibold text-slate-800">
+                    {card.area || 'Área pendiente'}
+                    {card.linea ? ` · ${card.linea}` : ''} · {card.equipo || 'Equipo pendiente'}
+                  </p>
+                  <p className="text-slate-900 mt-1 line-clamp-2">{card.descripcion}</p>
+                  {card.tipo === 'FDC' && fdcLilaItems.length > 0 && (
+                    <p className="text-[11px] font-semibold text-[#14532D] mt-1">
+                      Actividades LILA: {fdcLilaItems.join(' · ')}
+                    </p>
+                  )}
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    {resolvedUb ? `Ubic.: ${resolvedUb} · ` : ''}
+                    Resp.: {card.responsable || 'Sin asignar'}
+                    {card.tipo !== 'FDC' && lilaBadges.length > 0
+                      ? ` · LILA: ${lilaBadges.join('·')}`
+                      : ''}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setDetailCard(card)}
+                    className="px-3 py-1.5 rounded-md border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:text-[#14532D] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Ver</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openEditForm(card)}
+                    className="px-3 py-1.5 rounded-md border border-emerald-200 bg-emerald-50 text-xs font-semibold text-[#14532D] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>Editar</span>
+                  </button>
+                  {esTarjetaPrueba && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeleteError('');
+                        setDeleteConfirmCard(card);
+                      }}
+                      title="Eliminar tarjeta de prueba"
+                      aria-label={`Eliminar prueba ${card.codigo}`}
+                      className="px-3 py-1.5 rounded-md border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Eliminar prueba</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+
+          {filteredCards.length === 0 && (
+            <div className="py-12 px-4 text-center">
+              <p className="text-sm font-medium text-slate-700">
+                {db.tarjetas.some((t) => mode === 'ALL' || t.tipo === mode)
+                  ? 'No se encontraron tarjetas con los filtros aplicados.'
+                  : `Aún no hay tarjetas ${mode === 'ALL' ? '' : mode} registradas.`}
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                Presione{' '}
+                <strong>
+                  {mode === 'FDC' ? '"Agregar tarjeta FDC"' : '"Agregar tarjeta LDA"'}
+                </strong>{' '}
+                para abrir la ficha técnica industrial.
+              </p>
+            </div>
+          )}
+        </div>
+
+        {/* Vista escritorio en tabla */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-slate-100 border-b border-slate-200 text-xs font-bold text-[#14532D]">
@@ -797,7 +923,7 @@ export const TarjetasModule: React.FC<TarjetasModuleProps> = ({
                             className="px-2.5 py-1.5 rounded-md border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                            <span>Eliminar</span>
+                            <span>Eliminar prueba</span>
                           </button>
                         )}
                       </div>

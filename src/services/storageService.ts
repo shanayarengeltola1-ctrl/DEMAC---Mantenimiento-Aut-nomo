@@ -1,6 +1,7 @@
 import { EMPTY_DATABASE } from '../data/seedData';
 import {
   AreaPlanta,
+  DataOrigin,
   DemacDatabase,
   EquipoPlanta,
   EstandarLila,
@@ -22,6 +23,37 @@ import { isTestRecordId, isTestTarjeta } from '../utils/codeGenerator';
 
 const DB_STORAGE_KEY = 'demac_ariztia_db_v2';
 const LEGACY_STORAGE_KEY = 'demac_ariztia_db_v1';
+const SYNC_META_STORAGE_KEY = 'demac_ariztia_sync_meta_v1';
+
+export interface DemacSyncMeta {
+  lastSupabaseSyncAt: string | null;
+  hasSupabaseBackup: boolean;
+}
+
+export function getSyncMeta(): DemacSyncMeta {
+  try {
+    const raw = localStorage.getItem(SYNC_META_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<DemacSyncMeta>;
+      return {
+        lastSupabaseSyncAt:
+          typeof parsed.lastSupabaseSyncAt === 'string' ? parsed.lastSupabaseSyncAt : null,
+        hasSupabaseBackup: Boolean(parsed.hasSupabaseBackup),
+      };
+    }
+  } catch {
+    // Ignore malformed metadata
+  }
+  return { lastSupabaseSyncAt: null, hasSupabaseBackup: false };
+}
+
+function saveSyncMeta(meta: DemacSyncMeta): void {
+  try {
+    localStorage.setItem(SYNC_META_STORAGE_KEY, JSON.stringify(meta));
+  } catch {
+    // Ignore quota errors
+  }
+}
 
 const LEGACY_SEED_IDS = new Set([
   'area_faenadora',
@@ -427,8 +459,19 @@ export function saveLocalDatabase(db: DemacDatabase): void {
   }
 }
 
+export function saveLocalBackup(db: DemacDatabase, fromSupabaseSync: boolean): string | null {
+  saveLocalDatabase(db);
+  if (fromSupabaseSync) {
+    const now = new Date().toISOString();
+    saveSyncMeta({ lastSupabaseSyncAt: now, hasSupabaseBackup: true });
+    return now;
+  }
+  return getSyncMeta().lastSupabaseSyncAt;
+}
+
 export function clearLocalDatabase(): DemacDatabase {
   saveLocalDatabase(EMPTY_DATABASE);
+  saveSyncMeta({ lastSupabaseSyncAt: null, hasSupabaseBackup: false });
   return EMPTY_DATABASE;
 }
 
@@ -436,23 +479,190 @@ export function getActiveStorageMode(): StorageMode {
   return isSupabaseConfigured() ? 'supabase' : 'local';
 }
 
+export function mapRowToArea(a: Record<string, unknown>): AreaPlanta {
+  return {
+    id: String(a.id || ''),
+    codigo: String(a.codigo || ''),
+    nombre: String(a.nombre || ''),
+    responsableArea: String(a.responsable_area || ''),
+    descripcion: String(a.descripcion || ''),
+    activa: a.activa !== false,
+    creadoEn: String(a.creado_en || new Date().toISOString()),
+  };
+}
+
+export function mapRowToEquipo(e: Record<string, unknown>): EquipoPlanta {
+  return {
+    id: String(e.id || ''),
+    codigo: String(e.codigo || ''),
+    nombre: String(e.nombre || ''),
+    areaId: String(e.area_id || ''),
+    linea: String(e.linea || ''),
+    criticidad: (e.criticidad as EquipoPlanta['criticidad']) || 'Media',
+    estado: (e.estado as EquipoPlanta['estado']) || 'Operativo',
+    creadoEn: String(e.creado_en || new Date().toISOString()),
+  };
+}
+
+export function mapRowToTarjeta(
+  t: Record<string, unknown>,
+  areaNameById: Map<string, string>,
+  equipoNameById: Map<string, string>
+): TarjetaDemac {
+  const id = String(t.id || '');
+  return normalizeTarjeta(
+    {
+      id,
+      codigo: String(t.codigo || ''),
+      tipo: t.tipo as TarjetaTipo,
+      fecha: typeof t.fecha === 'string' ? t.fecha : undefined,
+      area: typeof t.area === 'string' ? t.area : '',
+      linea: typeof t.linea === 'string' ? t.linea : '',
+      equipo: typeof t.equipo === 'string' ? t.equipo : '',
+      ubicacion: typeof t.ubicacion === 'string' ? t.ubicacion : '',
+      areaId: typeof t.area_id === 'string' && t.area_id ? t.area_id : undefined,
+      equipoId: typeof t.equipo_id === 'string' && t.equipo_id ? t.equipo_id : undefined,
+      lugarDificilAcceso:
+        typeof t.lugar_dificil_acceso === 'string' ? t.lugar_dificil_acceso : '',
+      actividadDificultad:
+        typeof t.actividad_dificultad === 'string' ? t.actividad_dificultad : '',
+      ubicacionFuente: typeof t.ubicacion_fuente === 'string' ? t.ubicacion_fuente : '',
+      tipoContaminacion: typeof t.tipo_contaminacion === 'string' ? t.tipo_contaminacion : '',
+      descripcion: String(t.descripcion || ''),
+      contramedida: typeof t.contramedida === 'string' ? t.contramedida : '',
+      responsable: typeof t.responsable === 'string' ? t.responsable : '',
+      fechaCompromiso:
+        typeof t.fecha_compromiso === 'string' ? t.fecha_compromiso : undefined,
+      estado: normalizeTarjetaEstado(typeof t.estado === 'string' ? t.estado : undefined),
+      observaciones: typeof t.observaciones === 'string' ? t.observaciones : '',
+      fotoAntes: typeof t.foto_antes === 'string' ? t.foto_antes : undefined,
+      fotoDespues: typeof t.foto_despues === 'string' ? t.foto_despues : undefined,
+      fechaCierre: typeof t.fecha_cierre === 'string' ? t.fecha_cierre : undefined,
+      lila: (t.lila as TarjetaDemac['lila']) ?? undefined,
+      epp: (t.epp as TarjetaDemac['epp']) ?? undefined,
+      herramientasMateriales:
+        (t.herramientas_materiales as TarjetaDemac['herramientasMateriales']) ?? undefined,
+      ecrs: (t.ecrs as TarjetaDemac['ecrs']) ?? undefined,
+      seguridad: (t.seguridad as TarjetaDemac['seguridad']) ?? undefined,
+      esPrueba: t.es_prueba === true || isTestRecordId(id),
+      actualizadoEn: typeof t.actualizado_en === 'string' ? t.actualizado_en : undefined,
+    },
+    areaNameById,
+    equipoNameById
+  );
+}
+
+export function mapRowToMejora(
+  m: Record<string, unknown>,
+  areaMap: Map<string, string>,
+  eqMap: Map<string, string>
+): MejoraDemac {
+  const areaId = typeof m.area_id === 'string' && m.area_id ? m.area_id : undefined;
+  const equipoId = typeof m.equipo_id === 'string' && m.equipo_id ? m.equipo_id : undefined;
+  return {
+    id: String(m.id || ''),
+    codigo: String(m.codigo || ''),
+    titulo: String(m.titulo || ''),
+    tarjetaRelacionadaId:
+      typeof m.tarjeta_relacionada_id === 'string' ? m.tarjeta_relacionada_id : undefined,
+    areaId,
+    equipoId,
+    area: areaId ? areaMap.get(areaId) : undefined,
+    equipo: equipoId ? eqMap.get(equipoId) : undefined,
+    descripcionProblema: String(m.descripcion_problema || ''),
+    solucionImplementada: String(m.solucion_implementada || ''),
+    ahorroTiempoMin: Number(m.ahorro_tiempo_min || 0),
+    ahorroCostoMensual: Number(m.ahorro_costo_mensual || 0),
+    responsable: String(m.responsable || ''),
+    estado: (m.estado as MejoraDemac['estado']) || 'Planificada',
+    progreso: Number(m.progreso || 0),
+    fechaInicio: normalizeDateOnly(m.fecha_inicio) || new Date().toISOString().slice(0, 10),
+    fechaObjetivo: normalizeDateOnly(m.fecha_objetivo) || new Date().toISOString().slice(0, 10),
+    fotoAntes: typeof m.foto_antes === 'string' ? m.foto_antes : undefined,
+    fotoDespues: typeof m.foto_despues === 'string' ? m.foto_despues : undefined,
+    actualizadoEn: String(m.actualizado_en || new Date().toISOString()),
+  };
+}
+
+export function mapRowToEstandarLila(
+  l: Record<string, unknown>,
+  areaMap: Map<string, string>,
+  eqMap: Map<string, string>
+): EstandarLila {
+  const areaId = typeof l.area_id === 'string' && l.area_id ? l.area_id : undefined;
+  const equipoId = typeof l.equipo_id === 'string' && l.equipo_id ? l.equipo_id : undefined;
+  return {
+    id: String(l.id || ''),
+    codigo: String(l.codigo || ''),
+    areaId,
+    equipoId,
+    area: areaId ? areaMap.get(areaId) : undefined,
+    equipo: equipoId ? eqMap.get(equipoId) : undefined,
+    categoria: (l.categoria as EstandarLila['categoria']) || 'Limpieza',
+    actividad: String(l.actividad || ''),
+    criterioEstandar: String(l.criterio_estandar || ''),
+    metodoHerramienta: String(l.metodo_herramienta || ''),
+    frecuencia: (l.frecuencia as EstandarLila['frecuencia']) || 'Diaria',
+    tiempoMinutos: Number(l.tiempo_minutos || 5),
+    seguridadEpp: String(l.seguridad_epp || ''),
+    activo: l.activo !== false,
+    creadoEn: String(l.creado_en || new Date().toISOString()),
+  };
+}
+
+export function mapRowToEjecucionLila(ej: Record<string, unknown>): RegistroEjecucionLila {
+  return {
+    id: String(ej.id || ''),
+    estandarId: String(ej.estandar_id || ''),
+    fecha: normalizeDateOnly(ej.fecha) || new Date().toISOString().slice(0, 10),
+    turno: (ej.turno as RegistroEjecucionLila['turno']) || 'Turno A',
+    ejecutadoPor: String(ej.ejecutado_por || ''),
+    cumplido: Boolean(ej.cumplido),
+    observacion: typeof ej.observacion === 'string' && ej.observacion ? ej.observacion : undefined,
+  };
+}
+
 export async function loadDatabase(): Promise<{
   db: DemacDatabase;
   mode: StorageMode;
   cloudError?: string;
+  dataOrigin: DataOrigin;
+  lastSyncedAt: string | null;
+  offlineFallback?: boolean;
 }> {
+  const syncMeta = getSyncMeta();
   const diag = diagnoseSupabaseConfig();
   if (diag.blockingError) {
     return {
       db: loadLocalDatabase(),
       mode: diag.source === 'none' ? 'local' : 'supabase',
-      cloudError: `${diag.blockingError} Mostrando último respaldo disponible en este dispositivo.`,
+      cloudError: `${diag.blockingError} Mostrando último respaldo local disponible en este dispositivo.`,
+      dataOrigin: diag.source === 'none' ? 'local-only' : 'local-backup',
+      lastSyncedAt: syncMeta.lastSupabaseSyncAt,
+      offlineFallback: diag.source !== 'none',
     };
   }
 
   const cfg = getSavedSupabaseConfig();
   if (!isSupabaseConfigured(cfg)) {
-    return { db: loadLocalDatabase(), mode: 'local' };
+    return {
+      db: loadLocalDatabase(),
+      mode: 'local',
+      dataOrigin: 'local-only',
+      lastSyncedAt: null,
+    };
+  }
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return {
+      db: loadLocalDatabase(),
+      mode: 'supabase',
+      cloudError:
+        'Sin conexión a Internet. Se conserva y muestra el respaldo local de contingencia sin modificar datos existentes.',
+      dataOrigin: 'local-backup',
+      lastSyncedAt: syncMeta.lastSupabaseSyncAt,
+      offlineFallback: true,
+    };
   }
 
   const client = createSupabaseInstance(cfg);
@@ -462,6 +672,9 @@ export async function loadDatabase(): Promise<{
       mode: 'supabase',
       cloudError:
         'La configuración de Supabase no es válida. Verifique que VITE_SUPABASE_URL sea https://PROJECT_REF.supabase.co y que la Publishable / Anon Key corresponda al mismo proyecto.',
+      dataOrigin: 'local-backup',
+      lastSyncedAt: syncMeta.lastSupabaseSyncAt,
+      offlineFallback: true,
     };
   }
 
@@ -501,134 +714,46 @@ export async function loadDatabase(): Promise<{
       return {
         db: loadLocalDatabase(),
         mode: 'supabase',
-        cloudError: `${tableErrors.join(' · ')} Mostrando último respaldo disponible en este dispositivo.`,
+        cloudError: `${tableErrors.join(' · ')} Mostrando respaldo local de contingencia sin sobrescribir datos.`,
+        dataOrigin: 'local-backup',
+        lastSyncedAt: syncMeta.lastSupabaseSyncAt,
+        offlineFallback: true,
       };
     }
 
     const localFallback = loadLocalDatabase();
 
     const areas: AreaPlanta[] = !areasRes.error
-      ? (areasRes.data || []).map((a) => ({
-          id: String(a.id),
-          codigo: String(a.codigo || ''),
-          nombre: String(a.nombre || ''),
-          responsableArea: String(a.responsable_area || ''),
-          descripcion: String(a.descripcion || ''),
-          activa: a.activa !== false,
-          creadoEn: String(a.creado_en || new Date().toISOString()),
-        }))
+      ? (areasRes.data || []).map((a) => mapRowToArea(a as Record<string, unknown>))
       : localFallback.areas;
 
     const equipos: EquipoPlanta[] = !equiposRes.error
-      ? (equiposRes.data || []).map((e) => ({
-          id: String(e.id),
-          codigo: String(e.codigo || ''),
-          nombre: String(e.nombre || ''),
-          areaId: String(e.area_id || ''),
-          linea: String(e.linea || ''),
-          criticidad: e.criticidad,
-          estado: e.estado,
-          creadoEn: String(e.creado_en || new Date().toISOString()),
-        }))
+      ? (equiposRes.data || []).map((e) => mapRowToEquipo(e as Record<string, unknown>))
       : localFallback.equipos;
 
     const areaMap = new Map(areas.map((a) => [a.id, a.nombre]));
     const eqMap = new Map(equipos.map((e) => [e.id, e.nombre]));
 
     const tarjetas: TarjetaDemac[] = (tarjetasRes.data || []).map((t) =>
-      normalizeTarjeta(
-        {
-          id: t.id,
-          codigo: t.codigo,
-          tipo: t.tipo,
-          fecha: t.fecha,
-          area: t.area || '',
-          linea: t.linea || '',
-          equipo: t.equipo || '',
-          ubicacion: t.ubicacion || '',
-          areaId: t.area_id || undefined,
-          equipoId: t.equipo_id || undefined,
-          lugarDificilAcceso: t.lugar_dificil_acceso || '',
-          actividadDificultad: t.actividad_dificultad || '',
-          ubicacionFuente: t.ubicacion_fuente || '',
-          tipoContaminacion: t.tipo_contaminacion || '',
-          descripcion: t.descripcion,
-          contramedida: t.contramedida || '',
-          responsable: t.responsable || '',
-          fechaCompromiso: t.fecha_compromiso || undefined,
-          estado: normalizeTarjetaEstado(t.estado),
-          observaciones: t.observaciones || '',
-          fotoAntes: t.foto_antes || undefined,
-          fotoDespues: t.foto_despues || undefined,
-          fechaCierre: t.fecha_cierre || undefined,
-          lila: t.lila ?? undefined,
-          epp: t.epp ?? undefined,
-          herramientasMateriales: t.herramientas_materiales ?? undefined,
-          ecrs: t.ecrs ?? undefined,
-          seguridad: t.seguridad ?? undefined,
-          esPrueba: t.es_prueba === true || isTestRecordId(t.id),
-          actualizadoEn: t.actualizado_en,
-        },
-        areaMap,
-        eqMap
-      )
+      mapRowToTarjeta(t as Record<string, unknown>, areaMap, eqMap)
     );
 
     const mejoras: MejoraDemac[] = !mejorasRes.error
-      ? (mejorasRes.data || []).map((m) => ({
-          id: String(m.id),
-          codigo: String(m.codigo || ''),
-          titulo: String(m.titulo || ''),
-          tarjetaRelacionadaId: m.tarjeta_relacionada_id || undefined,
-          areaId: m.area_id || undefined,
-          equipoId: m.equipo_id || undefined,
-          area: m.area_id ? areaMap.get(m.area_id) : undefined,
-          equipo: m.equipo_id ? eqMap.get(m.equipo_id) : undefined,
-          descripcionProblema: String(m.descripcion_problema || ''),
-          solucionImplementada: String(m.solucion_implementada || ''),
-          ahorroTiempoMin: Number(m.ahorro_tiempo_min || 0),
-          ahorroCostoMensual: Number(m.ahorro_costo_mensual || 0),
-          responsable: String(m.responsable || ''),
-          estado: m.estado,
-          progreso: Number(m.progreso || 0),
-          fechaInicio: normalizeDateOnly(m.fecha_inicio) || new Date().toISOString().slice(0, 10),
-          fechaObjetivo: normalizeDateOnly(m.fecha_objetivo) || new Date().toISOString().slice(0, 10),
-          fotoAntes: m.foto_antes || undefined,
-          fotoDespues: m.foto_despues || undefined,
-          actualizadoEn: String(m.actualizado_en || new Date().toISOString()),
-        }))
+      ? (mejorasRes.data || []).map((m) =>
+          mapRowToMejora(m as Record<string, unknown>, areaMap, eqMap)
+        )
       : localFallback.mejoras;
 
     const estandaresLila: EstandarLila[] = !estandaresRes.error
-      ? (estandaresRes.data || []).map((l) => ({
-          id: String(l.id),
-          codigo: String(l.codigo || ''),
-          areaId: l.area_id || undefined,
-          equipoId: l.equipo_id || undefined,
-          area: l.area_id ? areaMap.get(l.area_id) : undefined,
-          equipo: l.equipo_id ? eqMap.get(l.equipo_id) : undefined,
-          categoria: l.categoria,
-          actividad: String(l.actividad || ''),
-          criterioEstandar: String(l.criterio_estandar || ''),
-          metodoHerramienta: String(l.metodo_herramienta || ''),
-          frecuencia: l.frecuencia,
-          tiempoMinutos: Number(l.tiempo_minutos || 5),
-          seguridadEpp: String(l.seguridad_epp || ''),
-          activo: l.activo !== false,
-          creadoEn: String(l.creado_en || new Date().toISOString()),
-        }))
+      ? (estandaresRes.data || []).map((l) =>
+          mapRowToEstandarLila(l as Record<string, unknown>, areaMap, eqMap)
+        )
       : localFallback.estandaresLila;
 
     const ejecucionesLila: RegistroEjecucionLila[] = !ejecucionesRes.error
-      ? (ejecucionesRes.data || []).map((ej) => ({
-          id: String(ej.id),
-          estandarId: String(ej.estandar_id || ''),
-          fecha: normalizeDateOnly(ej.fecha) || new Date().toISOString().slice(0, 10),
-          turno: ej.turno,
-          ejecutadoPor: String(ej.ejecutado_por || ''),
-          cumplido: Boolean(ej.cumplido),
-          observacion: ej.observacion || undefined,
-        }))
+      ? (ejecucionesRes.data || []).map((ej) =>
+          mapRowToEjecucionLila(ej as Record<string, unknown>)
+        )
       : localFallback.ejecucionesLila;
 
     const db: DemacDatabase = {
@@ -640,7 +765,7 @@ export async function loadDatabase(): Promise<{
       ejecucionesLila,
     };
 
-    saveLocalDatabase(db);
+    const syncedAt = saveLocalBackup(db, true);
     const notices: string[] = [];
     if (diag.source === 'env' && diag.startupWarning) {
       notices.push(diag.startupWarning);
@@ -654,13 +779,19 @@ export async function loadDatabase(): Promise<{
       db,
       mode: 'supabase',
       cloudError: notices.length > 0 ? notices.join(' · ') : undefined,
+      dataOrigin: 'supabase-synced',
+      lastSyncedAt: syncedAt,
+      offlineFallback: false,
     };
   } catch (err) {
     const detail = err instanceof Error ? err.message : 'Error de red';
     return {
       db: loadLocalDatabase(),
       mode: 'supabase',
-      cloudError: `No se pudo conectar con Supabase al iniciar (${detail}). Mostrando último respaldo disponible en este dispositivo.`,
+      cloudError: `No se pudo conectar con Supabase (${detail}). Se conserva y muestra el respaldo local de contingencia.`,
+      dataOrigin: 'local-backup',
+      lastSyncedAt: syncMeta.lastSupabaseSyncAt,
+      offlineFallback: true,
     };
   }
 }

@@ -12,8 +12,10 @@ import {
   X,
   RefreshCw,
   FlaskConical,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
-import { ModuleKey, StorageMode } from '../types/demac';
+import { DataOrigin, ModuleKey, StorageMode, SyncConnectionStatus } from '../types/demac';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface SidebarProps {
@@ -22,6 +24,8 @@ interface SidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   storageMode: StorageMode;
+  syncStatus?: SyncConnectionStatus;
+  dataOrigin?: DataOrigin;
   loadingDb?: boolean;
   onRefreshDb?: () => void;
   onOpenSettings: () => void;
@@ -51,6 +55,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mobileOpen,
   onCloseMobile,
   storageMode,
+  syncStatus = 'local',
+  dataOrigin = 'local-only',
   loadingDb,
   onRefreshDb,
   onOpenSettings,
@@ -58,6 +64,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
   testRecordsCount = 0,
   onOpenTestAdmin,
 }) => {
+  const effectiveStatus: SyncConnectionStatus =
+    storageMode === 'local' ? 'offline' : syncStatus === 'local' ? 'offline' : syncStatus;
+
+  const statusLabel =
+    effectiveStatus === 'connected'
+      ? 'Conectado'
+      : effectiveStatus === 'syncing'
+        ? 'Sincronizando'
+        : 'Sin conexión';
+
+  const originLabel =
+    storageMode === 'supabase'
+      ? dataOrigin === 'supabase-synced' && effectiveStatus !== 'offline'
+        ? 'Datos sincronizados · Supabase'
+        : 'Respaldo local de contingencia'
+      : 'Almacenamiento local (sin nube)';
   const sidebarBody = (
     <div className="h-full flex flex-col bg-[#14532D] text-white select-none">
       {/* Franja superior verde acento */}
@@ -124,6 +146,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <p className="px-1 text-[10px] font-bold uppercase tracking-wider text-emerald-200/90">
             Base de Datos
           </p>
+
+          <div
+            aria-live="polite"
+            className="px-3 py-2 rounded-lg bg-[#0B2E19]/80 border border-white/10 flex items-center justify-between gap-2 text-[11px]"
+          >
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 font-bold text-white">
+                {effectiveStatus === 'connected' ? (
+                  <Wifi className="w-3.5 h-3.5 text-[#4ADE80] shrink-0" />
+                ) : effectiveStatus === 'syncing' ? (
+                  <RefreshCw className="w-3.5 h-3.5 text-amber-300 animate-spin shrink-0" />
+                ) : (
+                  <WifiOff className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                )}
+                <span>{statusLabel}</span>
+              </div>
+              <p className="text-[10px] text-emerald-100/80 truncate mt-0.5">{originLabel}</p>
+            </div>
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                effectiveStatus === 'connected'
+                  ? 'bg-[#4ADE80]'
+                  : effectiveStatus === 'syncing'
+                    ? 'bg-amber-300 animate-pulse'
+                    : 'bg-red-400'
+              }`}
+            />
+          </div>
 
           <button
             type="button"

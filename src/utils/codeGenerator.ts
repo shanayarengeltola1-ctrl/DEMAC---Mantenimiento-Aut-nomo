@@ -19,13 +19,19 @@ export function generateSequentialCode(prefix: string, existingCodes: string[], 
 export const TEST_RECORD_PREFIX = 'test_';
 
 export function isTestRecordId(id?: string | null): boolean {
-  return Boolean(id && id.startsWith(TEST_RECORD_PREFIX));
+  if (!id) return false;
+  return id.startsWith(TEST_RECORD_PREFIX) || id.startsWith('diag_probe_');
 }
 
 export function isTestTarjeta(
-  tarjeta?: { id?: string | null; esPrueba?: boolean | null } | null
+  tarjeta?: { id?: string | null; codigo?: string | null; esPrueba?: boolean | null } | null
 ): boolean {
-  return Boolean(tarjeta && (tarjeta.esPrueba === true || isTestRecordId(tarjeta.id)));
+  if (!tarjeta) return false;
+  return Boolean(
+    tarjeta.esPrueba === true ||
+      isTestRecordId(tarjeta.id) ||
+      /^TEST-DIAG-/i.test((tarjeta.codigo || '').trim())
+  );
 }
 
 export function generateId(prefix = 'id', isTest = false): string {

@@ -58,6 +58,8 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
     ok: boolean;
     text: string;
     tableResults?: SupabaseTableCheckResult[];
+    realtimeOk?: boolean;
+    realtimeDetail?: string;
   } | null>(null);
   const [writeDiag, setWriteDiag] = useState<WriteReadDiagnosticResult | null>(null);
   const [copiedDiag, setCopiedDiag] = useState(false);
@@ -102,7 +104,13 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
       saveSupabaseConfig(cfg);
     }
     const res = await testSupabaseConnection(cfg);
-    setStatusMsg({ ok: res.ok, text: res.message, tableResults: res.tableResults });
+    setStatusMsg({
+      ok: res.ok,
+      text: res.message,
+      tableResults: res.tableResults,
+      realtimeOk: res.realtimeOk,
+      realtimeDetail: res.realtimeDetail,
+    });
     setTesting(false);
     if (res.ok) {
       await onConfigUpdated();
@@ -123,6 +131,9 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
     const res = await testTarjetaWriteAndRead(cfg);
     setWriteDiag(res);
     setTestingWrite(false);
+    if (res.insertOk && !res.cleanupOk) {
+      await onConfigUpdated();
+    }
   };
 
   const handleCopyDiagnostic = async () => {
@@ -382,18 +393,32 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
                 )}
               </div>
               {statusMsg.tableResults && statusMsg.tableResults.length > 0 && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1 pl-6">
-                  {statusMsg.tableResults.map((t) => (
-                    <div
-                      key={t.table}
-                      className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-white/80 border border-slate-200 font-mono text-[11px]"
-                    >
-                      <span className="truncate">{t.table}</span>
-                      <span className={t.ok ? 'text-emerald-700 font-bold' : 'text-red-700 font-bold'}>
-                        {t.ok ? 'OK' : t.detail}
+                <div className="space-y-1.5 pt-1 pl-6">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {statusMsg.tableResults.map((t) => (
+                      <div
+                        key={t.table}
+                        className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-white/80 border border-slate-200 font-mono text-[11px]"
+                      >
+                        <span className="truncate">{t.table}</span>
+                        <span className={t.ok ? 'text-emerald-700 font-bold' : 'text-red-700 font-bold'}>
+                          {t.ok ? 'OK' : t.detail}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  {statusMsg.realtimeDetail && (
+                    <div className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-white/80 border border-slate-200 font-mono text-[11px]">
+                      <span>Supabase Realtime (WebSocket)</span>
+                      <span
+                        className={
+                          statusMsg.realtimeOk ? 'text-emerald-700 font-bold' : 'text-amber-700 font-bold'
+                        }
+                      >
+                        {statusMsg.realtimeOk ? 'OK (SUBSCRIBED)' : statusMsg.realtimeDetail}
                       </span>
                     </div>
-                  ))}
+                  )}
                 </div>
               )}
             </div>

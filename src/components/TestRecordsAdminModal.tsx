@@ -550,7 +550,7 @@ export const TestRecordsAdminModal: React.FC<TestRecordsAdminModalProps> = ({
                             className="px-2.5 py-1.5 rounded-md border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1 shrink-0 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                            <span>Eliminar</span>
+                            <span>Eliminar prueba</span>
                           </button>
                         </div>
                       );

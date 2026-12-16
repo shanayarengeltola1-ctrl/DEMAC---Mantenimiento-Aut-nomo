@@ -335,6 +335,8 @@ export interface SupabaseConfig {
 }
 
 export type StorageMode = 'local' | 'supabase';
+export type SyncConnectionStatus = 'connected' | 'syncing' | 'offline' | 'local';
+export type DataOrigin = 'supabase-synced' | 'local-backup' | 'local-only';
 
 export interface DemacDatabase {
   areas: AreaPlanta[];

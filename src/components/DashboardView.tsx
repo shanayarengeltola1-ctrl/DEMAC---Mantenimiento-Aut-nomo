@@ -10,8 +10,11 @@ import {
   Clock,
   Layers,
   Wrench,
+  Trash2,
 } from 'lucide-react';
 import { DemacDatabase, ModuleKey, TarjetaDemac } from '../types/demac';
+import { isTestTarjeta } from '../utils/codeGenerator';
+import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import { getEcrsCardSummary } from './EcrsSection';
 import { getLilaShortBadges, normalizeTarjetaLila } from './TarjetaLilaSection';
 import {
@@ -24,6 +27,9 @@ interface DashboardViewProps {
   onNavigate: (mod: ModuleKey) => void;
   onQuickCreateCard: (tipo: 'LDA' | 'FDC') => void;
   onExportExcel: () => void;
+  onDeleteTarjeta?: (
+    id: string
+  ) => Promise<{ ok: boolean; error?: string; isRlsError?: boolean }> | void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -31,8 +37,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onQuickCreateCard,
   onExportExcel,
+  onDeleteTarjeta,
 }) => {
   const [hoveredAreaName, setHoveredAreaName] = useState<string | null>(null);
+  const [deleteConfirmCard, setDeleteConfirmCard] = useState<TarjetaDemac | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   const stats = useMemo(() => {
     const total = db.tarjetas.length;
@@ -680,21 +690,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <th className="py-2.5 px-4">Responsable</th>
                 <th className="py-2.5 px-4">LILA / ECRS</th>
                 <th className="py-2.5 px-4">Estado Tarjeta</th>
+                {recentCards.some((c) => isTestTarjeta(c)) && onDeleteTarjeta && (
+                  <th className="py-2.5 px-4 text-right">Pruebas</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
               {recentCards.map((card) => {
                 const ecrsSum = getEcrsCardSummary(card.ecrs);
                 const lilaBadges = getLilaShortBadges(card.lila);
+                const hasTestColumn = recentCards.some((c) => isTestTarjeta(c)) && Boolean(onDeleteTarjeta);
+                const esPrueba = isTestTarjeta(card);
                 return (
                   <tr key={card.id} className="hover:bg-slate-50 transition-colors">
                     <td className="py-2.5 px-4 font-mono tabular-nums font-bold text-[#14532D] whitespace-nowrap">
-                      <span
-                        className={`inline-block w-2 h-2 rounded-full mr-2 ${
-                          card.tipo === 'LDA' ? 'bg-[#14532D]' : 'bg-[#22C55E]'
-                        }`}
-                      />
-                      {card.codigo}
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`inline-block w-2 h-2 rounded-full ${
+                            card.tipo === 'LDA' ? 'bg-[#14532D]' : 'bg-[#22C55E]'
+                          }`}
+                        />
+                        <span>{card.codigo}</span>
+                        {esPrueba && (
+                          <span className="px-1.5 py-0.5 text-[10px] font-sans font-bold uppercase rounded bg-amber-100 text-amber-800 border border-amber-200">
+                            Prueba
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-2.5 px-4 font-mono tabular-nums text-xs text-slate-600 whitespace-nowrap">
                       {card.fecha}
@@ -741,6 +763,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         {card.estado}
                       </span>
                     </td>
+                    {hasTestColumn && (
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        {esPrueba && onDeleteTarjeta ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteError('');
+                              setDeleteConfirmCard(card);
+                            }}
+                            title="Eliminar tarjeta de prueba"
+                            aria-label={`Eliminar prueba ${card.codigo}`}
+                            className="px-2.5 py-1 rounded-md border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Eliminar prueba</span>
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">—</span>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 );
               })}
@@ -756,6 +799,39 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </table>
         </div>
       </section>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteConfirmCard)}
+        title="Confirmar eliminación de registro de prueba"
+        itemLabel={
+          deleteConfirmCard
+            ? `${deleteConfirmCard.codigo} (${deleteConfirmCard.tipo}) · Prueba`
+            : undefined
+        }
+        message="¿Está seguro de que desea eliminar este registro de prueba? Esta acción no se puede deshacer."
+        deleting={deleting}
+        error={deleteError}
+        confirmLabel="Eliminar registro de prueba"
+        onCancel={() => {
+          setDeleteError('');
+          setDeleteConfirmCard(null);
+        }}
+        onConfirm={async () => {
+          if (!deleteConfirmCard || !onDeleteTarjeta || !isTestTarjeta(deleteConfirmCard)) return;
+          setDeleting(true);
+          setDeleteError('');
+          try {
+            const res = await onDeleteTarjeta(deleteConfirmCard.id);
+            if (res && !res.ok) {
+              setDeleteError(res.error || 'No se pudo eliminar el registro de prueba en Supabase.');
+              return;
+            }
+            setDeleteConfirmCard(null);
+          } finally {
+            setDeleting(false);
+          }
+        }}
+      />
     </div>
   );
 };

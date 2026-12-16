@@ -3,10 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Menu, Database, AlertTriangle, RefreshCw, X, FlaskConical } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Menu,
+  Database,
+  AlertTriangle,
+  RefreshCw,
+  X,
+  FlaskConical,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
 import {
   AreaPlanta,
+  DataOrigin,
   DemacDatabase,
   EquipoPlanta,
   EstandarLila,
@@ -14,6 +24,7 @@ import {
   ModuleKey,
   RegistroEjecucionLila,
   StorageMode,
+  SyncConnectionStatus,
   TarjetaDemac,
   TarjetaTipo,
 } from './types/demac';
@@ -23,17 +34,23 @@ import {
   deleteRecordFromSupabase,
   deleteTestRecordsBatchFromSupabase,
   deleteTestTarjetaFromSupabase,
+  getSyncMeta,
   loadDatabase,
   loadLocalDatabase,
   saveAreaToSupabase,
   saveEjecucionLilaToSupabase,
   saveEquipoToSupabase,
   saveEstandarLilaToSupabase,
-  saveLocalDatabase,
+  saveLocalBackup,
   saveMejoraToSupabase,
   saveTarjetaToSupabase,
   TestRecordsBatchDeletePayload,
 } from './services/storageService';
+import {
+  applyRealtimePayloadToDatabase,
+  subscribeDemacRealtime,
+} from './services/realtimeService';
+import { isSupabaseConfigured } from './services/supabaseClient';
 import { isTestRecordId, isTestTarjeta } from './utils/codeGenerator';
 import { exportDatabaseToExcel } from './utils/exportUtils';
 import { Sidebar } from './components/Sidebar';
@@ -81,10 +98,27 @@ export default function App() {
   });
 
   const [db, setDb] = useState<DemacDatabase>(() => loadLocalDatabase());
-  const [storageMode, setStorageMode] = useState<StorageMode>('local');
+  const [storageMode, setStorageMode] = useState<StorageMode>(() =>
+    isSupabaseConfigured() ? 'supabase' : 'local'
+  );
+  const [syncStatus, setSyncStatus] = useState<SyncConnectionStatus>(() =>
+    isSupabaseConfigured()
+      ? typeof navigator !== 'undefined' && !navigator.onLine
+        ? 'offline'
+        : 'syncing'
+      : 'local'
+  );
+  const [dataOrigin, setDataOrigin] = useState<DataOrigin>(() =>
+    isSupabaseConfigured() ? 'local-backup' : 'local-only'
+  );
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(
+    () => getSyncMeta().lastSupabaseSyncAt
+  );
   const [cloudNotice, setCloudNotice] = useState<string | null>(null);
   const [loadingDb, setLoadingDb] = useState(true);
   const [preOpenCardTipo, setPreOpenCardTipo] = useState<TarjetaTipo | null>(null);
+  const [realtimeEpoch, setRealtimeEpoch] = useState(0);
+  const refreshingRef = useRef(false);
 
   const handleToggleTestMode = useCallback((enabled: boolean) => {
     setTestMode(enabled);
@@ -104,26 +138,133 @@ export default function App() {
     );
   }, [db]);
 
-  const refreshDatabase = useCallback(async () => {
-    setLoadingDb(true);
-    const result = await loadDatabase();
-    setDb(result.db);
-    setStorageMode(result.mode);
-    setCloudNotice(result.cloudError || null);
-    setLoadingDb(false);
+  const refreshDatabase = useCallback(async (options?: { silent?: boolean }) => {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
+    const silent = Boolean(options?.silent);
+    if (!silent) {
+      setLoadingDb(true);
+    }
+    if (isSupabaseConfigured() && (typeof navigator === 'undefined' || navigator.onLine)) {
+      setSyncStatus('syncing');
+    }
+
+    try {
+      const result = await loadDatabase();
+      // Si falló o estamos sin conexión, conservar los datos existentes sin sobrescribir
+      if (!result.offlineFallback) {
+        setDb(result.db);
+      } else {
+        setDb((prev) =>
+          prev.tarjetas.length === 0 && result.db.tarjetas.length > 0 ? result.db : prev
+        );
+      }
+      setStorageMode(result.mode);
+      setDataOrigin(result.dataOrigin);
+      setLastSyncedAt(result.lastSyncedAt);
+      setCloudNotice(result.cloudError || null);
+
+      if (result.mode === 'local') {
+        setSyncStatus('local');
+      } else if (
+        result.offlineFallback ||
+        (typeof navigator !== 'undefined' && !navigator.onLine)
+      ) {
+        setSyncStatus('offline');
+      } else {
+        setSyncStatus('connected');
+      }
+    } finally {
+      refreshingRef.current = false;
+      if (!silent) {
+        setLoadingDb(false);
+      }
+    }
   }, []);
 
   useEffect(() => {
     void refreshDatabase();
   }, [refreshDatabase]);
 
-  const applyLocalDbUpdate = useCallback((updater: (prev: DemacDatabase) => DemacDatabase) => {
-    setDb((prev) => {
-      const next = updater(prev);
-      saveLocalDatabase(next);
-      return next;
+  // Detectar pérdida y recuperación de conexión a Internet sin sobrescribir datos locales
+  useEffect(() => {
+    const handleOffline = () => {
+      if (storageMode === 'supabase') {
+        setSyncStatus('offline');
+        setDataOrigin('local-backup');
+        setCloudNotice(
+          'Sin conexión a Internet. Se conserva y muestra el respaldo local de contingencia sin modificar datos existentes.'
+        );
+      }
+    };
+
+    const handleOnline = () => {
+      if (storageMode === 'supabase' || isSupabaseConfigured()) {
+        setSyncStatus('syncing');
+        void refreshDatabase({ silent: true });
+      }
+    };
+
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [storageMode, refreshDatabase]);
+
+  // Suscripción en tiempo real (Supabase Realtime) para sincronización multiusuario automática
+  useEffect(() => {
+    if (storageMode !== 'supabase') return;
+
+    const unsubscribe = subscribeDemacRealtime({
+      onChange: (table, payload) => {
+        setDb((prev) => {
+          const next = applyRealtimePayloadToDatabase(prev, table, payload);
+          const syncedAt = saveLocalBackup(next, true);
+          setLastSyncedAt(syncedAt);
+          return next;
+        });
+        setDataOrigin('supabase-synced');
+        setSyncStatus('connected');
+        setCloudNotice(null);
+      },
+      onStatusChange: (status) => {
+        setSyncStatus((prev) => {
+          if (status === 'offline') {
+            setDataOrigin('local-backup');
+            return 'offline';
+          }
+          if (status === 'connected') {
+            setDataOrigin('supabase-synced');
+            return 'connected';
+          }
+          return prev === 'offline' ? 'syncing' : status;
+        });
+      },
+      onReconnect: () => {
+        void refreshDatabase({ silent: true });
+      },
     });
-  }, []);
+
+    return () => {
+      unsubscribe();
+    };
+  }, [storageMode, realtimeEpoch, refreshDatabase]);
+
+  const applyLocalDbUpdate = useCallback(
+    (updater: (prev: DemacDatabase) => DemacDatabase, fromSupabaseSync = false) => {
+      setDb((prev) => {
+        const next = updater(prev);
+        const syncedAt = saveLocalBackup(next, fromSupabaseSync);
+        if (fromSupabaseSync && syncedAt) {
+          setLastSyncedAt(syncedAt);
+        }
+        return next;
+      });
+    },
+    []
+  );
 
   const executeCloudWrite = useCallback(
     async (
@@ -131,16 +272,33 @@ export default function App() {
       updater: (prev: DemacDatabase) => DemacDatabase
     ): Promise<CrudActionResult> => {
       if (storageMode === 'supabase' && cloudCall) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          const msg =
+            'Sin conexión a Internet. No se modificaron los datos en Supabase ni se sobrescribió el respaldo local.';
+          setSyncStatus('offline');
+          setDataOrigin('local-backup');
+          setCloudNotice(msg);
+          return { ok: false, error: msg };
+        }
+
+        setSyncStatus('syncing');
         const res = await cloudCall();
         if (!res.ok) {
           const msg = res.message || 'No se pudo guardar el cambio en Supabase.';
           setCloudNotice(msg);
+          setSyncStatus(
+            typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connected'
+          );
           return { ok: false, error: msg, isRlsError: res.isRlsError };
         }
         setCloudNotice(null);
+        setSyncStatus('connected');
+        setDataOrigin('supabase-synced');
+        applyLocalDbUpdate(updater, true);
+        return { ok: true };
       }
 
-      applyLocalDbUpdate(updater);
+      applyLocalDbUpdate(updater, false);
       return { ok: true };
     },
     [storageMode, applyLocalDbUpdate]
@@ -277,6 +435,16 @@ export default function App() {
     }
 
     if (storageMode === 'supabase') {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const msg =
+          'Sin conexión a Internet. No se modificaron los datos en Supabase ni se sobrescribió el respaldo local.';
+        setSyncStatus('offline');
+        setDataOrigin('local-backup');
+        setCloudNotice(msg);
+        return { ok: false, error: msg };
+      }
+
+      setSyncStatus('syncing');
       const res = await deleteTestRecordsBatchFromSupabase({
         tarjetas: safeTarjetas,
         tarjetaFlags,
@@ -287,9 +455,14 @@ export default function App() {
       if (!res.ok) {
         const msg = res.message || 'No se pudieron eliminar los registros de prueba en Supabase.';
         setCloudNotice(msg);
+        setSyncStatus(
+          typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connected'
+        );
         return { ok: false, error: msg };
       }
       setCloudNotice(null);
+      setSyncStatus('connected');
+      setDataOrigin('supabase-synced');
     }
 
     const delTarjetas = new Set(safeTarjetas);
@@ -297,13 +470,16 @@ export default function App() {
     const delEstandares = new Set(safeEstandares);
     const delEjecuciones = new Set(safeEjecuciones);
 
-    applyLocalDbUpdate((prev) => ({
-      ...prev,
-      tarjetas: prev.tarjetas.filter((t) => !delTarjetas.has(t.id)),
-      mejoras: prev.mejoras.filter((m) => !delMejoras.has(m.id)),
-      estandaresLila: prev.estandaresLila.filter((e) => !delEstandares.has(e.id)),
-      ejecucionesLila: prev.ejecucionesLila.filter((ej) => !delEjecuciones.has(ej.id)),
-    }));
+    applyLocalDbUpdate(
+      (prev) => ({
+        ...prev,
+        tarjetas: prev.tarjetas.filter((t) => !delTarjetas.has(t.id)),
+        mejoras: prev.mejoras.filter((m) => !delMejoras.has(m.id)),
+        estandaresLila: prev.estandaresLila.filter((e) => !delEstandares.has(e.id)),
+        ejecucionesLila: prev.ejecucionesLila.filter((ej) => !delEjecuciones.has(ej.id)),
+      }),
+      storageMode === 'supabase'
+    );
 
     return { ok: true, deletedCount: total };
   };
@@ -371,6 +547,8 @@ export default function App() {
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         storageMode={storageMode}
+        syncStatus={syncStatus}
+        dataOrigin={dataOrigin}
         loadingDb={loadingDb}
         onRefreshDb={() => void refreshDatabase()}
         onOpenSettings={() => {
@@ -383,41 +561,84 @@ export default function App() {
       />
 
       <div className="lg:pl-64 flex flex-col min-h-screen bg-white">
-        {/* Barra móvil compacta sin botones de acción en encabezado */}
-        <header className="lg:hidden sticky top-0 z-20 bg-white border-b border-slate-200 px-4 py-3 flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(true)}
-            aria-label="Abrir menú de navegación"
-            className="p-2 rounded-lg border border-slate-300 text-[#14532D] hover:bg-emerald-50 cursor-pointer shrink-0"
+        {/* Barra móvil compacta con estado de sincronización visible */}
+        <header className="lg:hidden sticky top-0 z-20 bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Abrir menú de navegación"
+              className="p-2 rounded-lg border border-slate-300 text-[#14532D] hover:bg-emerald-50 cursor-pointer shrink-0"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <img
+              src="/assets/aistudio/image_fe48648e.png"
+              alt="Ariztía"
+              className="h-7 w-auto object-contain shrink-0"
+            />
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#15803D] truncate">
+                MANTENIMIENTO AUTÓNOMO
+              </p>
+              <p className="text-xs text-slate-600 truncate font-medium">
+                {MODULE_LABELS[activeModule]}
+              </p>
+            </div>
+          </div>
+
+          <div
+            aria-live="polite"
+            title={
+              storageMode === 'supabase' && dataOrigin === 'supabase-synced'
+                ? 'Sincronización en tiempo real con Supabase'
+                : 'Respaldo local de contingencia'
+            }
+            className={`px-2 py-1 rounded-md border text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0 ${
+              storageMode === 'supabase' && syncStatus === 'connected'
+                ? 'bg-emerald-50 border-emerald-200 text-[#14532D]'
+                : storageMode === 'supabase' && syncStatus === 'syncing'
+                  ? 'bg-amber-50 border-amber-200 text-amber-800'
+                  : 'bg-slate-100 border-slate-300 text-slate-700'
+            }`}
           >
-            <Menu className="w-5 h-5" />
-          </button>
-          <img
-            src="/assets/aistudio/image_fe48648e.png"
-            alt="Ariztía"
-            className="h-7 w-auto object-contain shrink-0"
-          />
-          <div className="min-w-0">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-[#15803D] truncate">
-              MANTENIMIENTO AUTÓNOMO
-            </p>
-            <p className="text-xs text-slate-600 truncate font-medium">
-              {MODULE_LABELS[activeModule]}
-            </p>
+            {storageMode === 'supabase' && syncStatus === 'connected' ? (
+              <Wifi className="w-3 h-3 text-[#15803D]" />
+            ) : storageMode === 'supabase' && syncStatus === 'syncing' ? (
+              <RefreshCw className="w-3 h-3 text-amber-700 animate-spin" />
+            ) : (
+              <WifiOff className="w-3 h-3 text-slate-600" />
+            )}
+            <span>
+              {storageMode === 'supabase'
+                ? syncStatus === 'connected'
+                  ? 'Conectado'
+                  : syncStatus === 'syncing'
+                    ? 'Sincronizando'
+                    : 'Sin conexión'
+                : 'Sin conexión'}
+            </span>
           </div>
         </header>
 
         {/* Barra instalable PWA cuando el navegador lo permite */}
         <PWAInstallButton variant="banner" />
 
-        {/* Aviso claro de error al cargar o guardar en Supabase */}
+        {/* Aviso claro de error o respaldo local de contingencia en Supabase */}
         {storageMode === 'supabase' && cloudNotice && (
           <div className="bg-red-50 border-b border-red-200 px-4 sm:px-6 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-red-900 no-print">
             <div className="flex items-start sm:items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5 sm:mt-0" />
               <span>
-                <strong>Error de sincronización con Supabase:</strong> {cloudNotice}
+                <strong>
+                  {dataOrigin === 'local-backup'
+                    ? 'Respaldo local de contingencia activo:'
+                    : 'Error de sincronización con Supabase:'}
+                </strong>{' '}
+                {cloudNotice}
+                {dataOrigin === 'local-backup' && lastSyncedAt
+                  ? ` (Última sincronización: ${new Date(lastSyncedAt).toLocaleString('es-CL')})`
+                  : ''}
               </span>
             </div>
             <div className="flex items-center gap-3 shrink-0">
@@ -521,6 +742,7 @@ export default function App() {
                   onNavigate={setActiveModule}
                   onQuickCreateCard={handleQuickCreateCard}
                   onExportExcel={() => exportDatabaseToExcel(db, 'DEMAC_Ariztia_Resumen')}
+                  onDeleteTarjeta={handleDeleteTarjeta}
                 />
               )}
               {activeModule === 'lda' && (
@@ -613,7 +835,10 @@ export default function App() {
           setSettingsOpen(false);
           setSettingsFocusRls(false);
         }}
-        onConfigUpdated={refreshDatabase}
+        onConfigUpdated={() => {
+          setRealtimeEpoch((prev) => prev + 1);
+          return refreshDatabase();
+        }}
         onResetLocalSeed={() => {
           const fresh = clearLocalDatabase();
           if (storageMode === 'supabase') {
