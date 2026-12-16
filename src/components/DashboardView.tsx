@@ -28,8 +28,10 @@ interface DashboardViewProps {
   onQuickCreateCard: (tipo: 'LDA' | 'FDC') => void;
   onExportExcel: () => void;
   onDeleteTarjeta?: (
-    id: string
+    id: string,
+    options?: { legacyConfirmed?: boolean }
   ) => Promise<{ ok: boolean; error?: string; isRlsError?: boolean }> | void;
+  onOpenRlsHelp?: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -38,11 +40,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onQuickCreateCard,
   onExportExcel,
   onDeleteTarjeta,
+  onOpenRlsHelp,
 }) => {
   const [hoveredAreaName, setHoveredAreaName] = useState<string | null>(null);
   const [deleteConfirmCard, setDeleteConfirmCard] = useState<TarjetaDemac | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+  const [deleteErrorIsRls, setDeleteErrorIsRls] = useState(false);
 
   const stats = useMemo(() => {
     const total = db.tarjetas.length;
@@ -679,7 +683,78 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </button>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Vista móvil de Últimas Tarjetas */}
+        <div className="md:hidden divide-y divide-slate-100">
+          {recentCards.map((card) => {
+            const esPrueba = isTestTarjeta(card);
+            return (
+              <div key={card.id} className="p-4 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`inline-block w-2 h-2 rounded-full ${
+                        card.tipo === 'LDA' ? 'bg-[#14532D]' : 'bg-[#22C55E]'
+                      }`}
+                    />
+                    <span className="font-mono font-bold text-sm text-[#14532D]">
+                      {card.codigo}
+                    </span>
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      · {card.tipo}
+                    </span>
+                    {esPrueba && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded bg-amber-100 text-amber-800 border border-amber-200">
+                        Prueba
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`text-xs font-bold shrink-0 ${
+                      card.estado === 'Solucionado'
+                        ? 'text-[#15803D]'
+                        : card.estado === 'En proceso'
+                          ? 'text-amber-700'
+                          : 'text-red-700'
+                    }`}
+                  >
+                    {card.estado}
+                  </span>
+                </div>
+                <p className="text-xs font-semibold text-slate-800">
+                  {card.area || 'Área pendiente'} · {card.equipo || 'Equipo pendiente'}
+                </p>
+                <p className="text-xs text-slate-700 line-clamp-2">{card.descripcion}</p>
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className="text-[11px] font-mono text-slate-500">{card.fecha}</span>
+                  {onDeleteTarjeta && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeleteError('');
+                        setDeleteErrorIsRls(false);
+                        setDeleteConfirmCard(card);
+                      }}
+                      aria-label={`Eliminar tarjeta ${card.codigo}`}
+                      className="px-2.5 py-1 rounded-md border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Eliminar</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {recentCards.length === 0 && (
+            <div className="py-10 px-4 text-center text-sm text-slate-500">
+              No existen tarjetas registradas aún. Utilice los accesos rápidos superiores para agregar
+              la primera tarjeta LDA o FDC.
+            </div>
+          )}
+        </div>
+
+        {/* Vista escritorio de Últimas Tarjetas */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-slate-100 border-b border-slate-200 text-xs font-bold text-[#14532D]">
@@ -690,16 +765,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <th className="py-2.5 px-4">Responsable</th>
                 <th className="py-2.5 px-4">LILA / ECRS</th>
                 <th className="py-2.5 px-4">Estado Tarjeta</th>
-                {recentCards.some((c) => isTestTarjeta(c)) && onDeleteTarjeta && (
-                  <th className="py-2.5 px-4 text-right">Pruebas</th>
-                )}
+                {onDeleteTarjeta && <th className="py-2.5 px-4 text-right">Acciones</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
               {recentCards.map((card) => {
                 const ecrsSum = getEcrsCardSummary(card.ecrs);
                 const lilaBadges = getLilaShortBadges(card.lila);
-                const hasTestColumn = recentCards.some((c) => isTestTarjeta(c)) && Boolean(onDeleteTarjeta);
                 const esPrueba = isTestTarjeta(card);
                 return (
                   <tr key={card.id} className="hover:bg-slate-50 transition-colors">
@@ -763,25 +835,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         {card.estado}
                       </span>
                     </td>
-                    {hasTestColumn && (
+                    {onDeleteTarjeta && (
                       <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                        {esPrueba && onDeleteTarjeta ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDeleteError('');
-                              setDeleteConfirmCard(card);
-                            }}
-                            title="Eliminar tarjeta de prueba"
-                            aria-label={`Eliminar prueba ${card.codigo}`}
-                            className="px-2.5 py-1 rounded-md border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Eliminar prueba</span>
-                          </button>
-                        ) : (
-                          <span className="text-[11px] text-slate-400">—</span>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeleteError('');
+                            setDeleteErrorIsRls(false);
+                            setDeleteConfirmCard(card);
+                          }}
+                          title={
+                            esPrueba
+                              ? 'Eliminar tarjeta de prueba'
+                              : 'Eliminar tarjeta (requiere confirmación)'
+                          }
+                          aria-label={`Eliminar tarjeta ${card.codigo}`}
+                          className="px-2.5 py-1 rounded-md border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Eliminar</span>
+                        </button>
                       </td>
                     )}
                   </tr>
@@ -789,7 +862,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               })}
               {recentCards.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-sm text-slate-500">
+                  <td
+                    colSpan={onDeleteTarjeta ? 8 : 7}
+                    className="py-10 text-center text-sm text-slate-500"
+                  >
                     No existen tarjetas registradas aún. Utilice los accesos rápidos superiores para
                     agregar la primera tarjeta LDA o FDC.
                   </td>
@@ -802,28 +878,63 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       <ConfirmDeleteModal
         open={Boolean(deleteConfirmCard)}
-        title="Confirmar eliminación de registro de prueba"
+        title={
+          deleteConfirmCard && isTestTarjeta(deleteConfirmCard)
+            ? 'Confirmar eliminación de registro de prueba'
+            : 'Confirmar eliminación de registro'
+        }
         itemLabel={
           deleteConfirmCard
-            ? `${deleteConfirmCard.codigo} (${deleteConfirmCard.tipo}) · Prueba`
+            ? `${deleteConfirmCard.codigo} (${deleteConfirmCard.tipo})${
+                isTestTarjeta(deleteConfirmCard) ? ' · Registro de prueba' : ''
+              }${deleteConfirmCard.area ? ` · ${deleteConfirmCard.area}` : ''} · ${
+                deleteConfirmCard.fecha
+              }`
             : undefined
         }
-        message="¿Está seguro de que desea eliminar este registro de prueba? Esta acción no se puede deshacer."
+        recordId={deleteConfirmCard?.id}
+        recordDescription={deleteConfirmCard?.descripcion}
+        message="¿Está seguro de que desea eliminar este registro de Supabase? Esta acción no se puede deshacer."
         deleting={deleting}
         error={deleteError}
-        confirmLabel="Eliminar registro de prueba"
+        isRlsError={deleteErrorIsRls}
+        onOpenRlsHelp={
+          onOpenRlsHelp
+            ? () => {
+                setDeleteConfirmCard(null);
+                onOpenRlsHelp();
+              }
+            : undefined
+        }
+        confirmLabel="Eliminar"
+        requireAdminAck={Boolean(deleteConfirmCard && !isTestTarjeta(deleteConfirmCard))}
+        requireTypedConfirmation={
+          deleteConfirmCard && !isTestTarjeta(deleteConfirmCard)
+            ? deleteConfirmCard.codigo
+            : undefined
+        }
         onCancel={() => {
           setDeleteError('');
+          setDeleteErrorIsRls(false);
           setDeleteConfirmCard(null);
         }}
         onConfirm={async () => {
-          if (!deleteConfirmCard || !onDeleteTarjeta || !isTestTarjeta(deleteConfirmCard)) return;
+          if (!deleteConfirmCard || !onDeleteTarjeta) return;
           setDeleting(true);
           setDeleteError('');
+          setDeleteErrorIsRls(false);
           try {
-            const res = await onDeleteTarjeta(deleteConfirmCard.id);
+            const legacyConfirmed = !isTestTarjeta(deleteConfirmCard);
+            const res = await onDeleteTarjeta(deleteConfirmCard.id, { legacyConfirmed });
             if (res && !res.ok) {
-              setDeleteError(res.error || 'No se pudo eliminar el registro de prueba en Supabase.');
+              setDeleteError(res.error || 'No se pudo eliminar el registro en Supabase.');
+              setDeleteErrorIsRls(
+                Boolean(
+                  res.isRlsError ||
+                    (res.error || '').toLowerCase().includes('rls') ||
+                    (res.error || '').includes('42501')
+                )
+              );
               return;
             }
             setDeleteConfirmCard(null);

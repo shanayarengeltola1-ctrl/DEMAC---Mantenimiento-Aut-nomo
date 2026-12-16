@@ -326,21 +326,21 @@ export const SupabaseConfigModal: React.FC<SupabaseConfigModalProps> = ({
                     </strong>
                   </div>
                   <div className="px-2.5 py-1.5 rounded bg-slate-50 border border-slate-200 flex items-center justify-between">
-                    <span>Limpieza:</span>
+                    <span>DELETE:</span>
                     <strong
                       className={
                         writeDiag.cleanupOk
                           ? 'text-emerald-700'
                           : writeDiag.selectOk
-                            ? 'text-amber-700'
+                            ? 'text-red-700'
                             : 'text-slate-500'
                       }
                     >
                       {writeDiag.cleanupOk
                         ? 'OK'
                         : writeDiag.selectOk
-                          ? 'PENDIENTE'
-                          : 'OMITIDA'}
+                          ? 'BLOQUEADO'
+                          : 'OMITIDO'}
                     </strong>
                   </div>
                 </div>

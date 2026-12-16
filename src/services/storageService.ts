@@ -1106,15 +1106,21 @@ export async function syncFullDatabaseToSupabase(db: DemacDatabase): Promise<{ o
   }
 }
 
-export async function deleteTestTarjetaFromSupabase(tarjeta: {
-  id: string;
-  esPrueba?: boolean | null;
-}): Promise<CloudWriteResult> {
-  if (!isTestTarjeta(tarjeta)) {
+export async function deleteTestTarjetaFromSupabase(
+  tarjeta: {
+    id: string;
+    esPrueba?: boolean | null;
+  },
+  options?: { legacyAdminConfirmed?: boolean }
+): Promise<CloudWriteResult> {
+  const isMarkedTest = isTestTarjeta(tarjeta);
+  const legacyConfirmed = Boolean(options?.legacyAdminConfirmed);
+
+  if (!isMarkedTest && !legacyConfirmed) {
     return {
       ok: false,
       message:
-        'Solo se permite eliminar tarjetas identificadas como registro de prueba (es_prueba = true). Las tarjetas reales LDA y FDC están protegidas.',
+        'Solo se permite eliminar tarjetas identificadas como prueba o confirmadas individualmente por el administrador. Las tarjetas reales LDA y FDC están protegidas.',
     };
   }
 
@@ -1127,52 +1133,121 @@ export async function deleteTestTarjetaFromSupabase(tarjeta: {
     return { ok: false, message: 'No se pudo inicializar el cliente Supabase.' };
   }
 
-  try {
-    let { data, error } = await client
-      .from('demac_tarjetas')
-      .delete()
-      .eq('id', tarjeta.id)
-      .eq('es_prueba', true)
-      .select('id');
+  const toRaw = (e: SupabaseRawError): SupabaseRawError => ({
+    code: e.code,
+    message: e.message,
+    details: e.details,
+    hint: e.hint,
+  });
 
-    if (isMissingEsPruebaColumnError(error)) {
-      if (!isTestRecordId(tarjeta.id)) {
+  try {
+    let missingEsPruebaColumn = false;
+
+    // Si es un registro antiguo sin es_prueba = true confirmado individualmente por el administrador,
+    // marcamos primero ese ID específico como es_prueba = true para cumplir la política RLS DELETE.
+    if (legacyConfirmed) {
+      const { error: markErr } = await client
+        .from('demac_tarjetas')
+        .update({ es_prueba: true })
+        .eq('id', tarjeta.id);
+
+      if (isMissingEsPruebaColumnError(markErr)) {
+        missingEsPruebaColumn = true;
+      } else if (markErr) {
         return {
           ok: false,
-          message:
-            'Falta la columna es_prueba en public.demac_tarjetas. Ejecute la migración SQL en Base de Datos para habilitar la eliminación segura de tarjetas de prueba.',
+          message: formatSupabaseError(markErr, 'identificar el registro para eliminación en demac_tarjetas'),
+          isRlsError: isSupabaseRlsError(markErr),
+          rawError: toRaw(markErr),
         };
       }
-      const fallback = await client
+    }
+
+    let deleteRes = missingEsPruebaColumn
+      ? await client.from('demac_tarjetas').delete().eq('id', tarjeta.id).select('id')
+      : await client
+          .from('demac_tarjetas')
+          .delete()
+          .eq('id', tarjeta.id)
+          .eq('es_prueba', true)
+          .select('id');
+
+    if (isMissingEsPruebaColumnError(deleteRes.error)) {
+      missingEsPruebaColumn = true;
+      deleteRes = await client
         .from('demac_tarjetas')
         .delete()
         .eq('id', tarjeta.id)
-        .like('id', 'test\\_%')
         .select('id');
-      data = fallback.data;
-      error = fallback.error;
     }
 
-    if (error) {
+    // Si el registro ya era detectado como prueba (p.ej. id test_*) pero en BD seguía con es_prueba = false,
+    // actualizamos es_prueba = true en ese único ID y reintentamos el DELETE.
+    if (
+      !deleteRes.error &&
+      (!deleteRes.data || deleteRes.data.length === 0) &&
+      !missingEsPruebaColumn &&
+      isMarkedTest &&
+      !legacyConfirmed
+    ) {
+      const { error: backfillErr } = await client
+        .from('demac_tarjetas')
+        .update({ es_prueba: true })
+        .eq('id', tarjeta.id);
+
+      if (!backfillErr) {
+        deleteRes = await client
+          .from('demac_tarjetas')
+          .delete()
+          .eq('id', tarjeta.id)
+          .eq('es_prueba', true)
+          .select('id');
+      }
+    }
+
+    if (deleteRes.error) {
       return {
         ok: false,
-        message: formatSupabaseError(error, 'eliminar la tarjeta de prueba en demac_tarjetas'),
-        isRlsError: isSupabaseRlsError(error),
-        rawError: {
-          code: error.code,
-          message: error.message,
-          details: error.details,
-          hint: error.hint,
-        },
+        message: formatSupabaseError(deleteRes.error, 'eliminar la tarjeta en demac_tarjetas'),
+        isRlsError: isSupabaseRlsError(deleteRes.error),
+        rawError: toRaw(deleteRes.error),
       };
     }
 
-    if (!data || data.length === 0) {
+    if (!deleteRes.data || deleteRes.data.length === 0) {
+      const checkRes = await client
+        .from('demac_tarjetas')
+        .select(missingEsPruebaColumn ? 'id' : 'id, es_prueba')
+        .eq('id', tarjeta.id)
+        .maybeSingle();
+
+      if (checkRes.error) {
+        return {
+          ok: false,
+          isRlsError: true,
+          message: formatSupabaseError(
+            checkRes.error,
+            'verificar la eliminación en demac_tarjetas'
+          ),
+          rawError: toRaw(checkRes.error),
+        };
+      }
+
+      if (!checkRes.data) {
+        // El registro ya no existe en Supabase
+        return { ok: true };
+      }
+
+      const rowCheck = checkRes.data as { id?: string; es_prueba?: boolean };
+      const diagCause =
+        !missingEsPruebaColumn && rowCheck.es_prueba !== true
+          ? `el registro id=${tarjeta.id} permanece con es_prueba = false en Supabase`
+          : `la política RLS FOR DELETE en public.demac_tarjetas bloqueó la eliminación para el rol anon (0 filas afectadas para id=${tarjeta.id})`;
+
       return {
         ok: false,
         isRlsError: true,
-        message:
-          'No se confirmó la eliminación en Supabase: el registro no tiene es_prueba = true en la base de datos o la política RLS DELETE bloqueó la operación.',
+        message: `Supabase rechazó la eliminación (DELETE): ${diagCause}. Ejecute el script SQL de políticas RLS en Base de Datos.`,
       };
     }
 
@@ -1182,8 +1257,8 @@ export async function deleteTestTarjetaFromSupabase(tarjeta: {
       ok: false,
       message:
         err instanceof Error
-          ? `Error de red al eliminar la tarjeta de prueba en Supabase: ${err.message}`
-          : 'Error de red al eliminar la tarjeta de prueba en Supabase.',
+          ? `Error de red al eliminar la tarjeta en Supabase: ${err.message}`
+          : 'Error de red al eliminar la tarjeta en Supabase.',
     };
   }
 }

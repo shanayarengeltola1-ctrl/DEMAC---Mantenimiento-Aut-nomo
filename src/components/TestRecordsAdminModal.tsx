@@ -9,9 +9,10 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { DemacDatabase, StorageMode } from '../types/demac';
+import { DemacDatabase, StorageMode, TarjetaDemac } from '../types/demac';
 import { isTestRecordId, isTestTarjeta } from '../utils/codeGenerator';
 import { TestRecordsBatchDeletePayload } from '../services/storageService';
+import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 
 interface TestRecordsAdminModalProps {
   open: boolean;
@@ -23,6 +24,11 @@ interface TestRecordsAdminModalProps {
   onDeleteTestRecords: (
     payload: TestRecordsBatchDeletePayload
   ) => Promise<{ ok: boolean; deletedCount?: number; error?: string }>;
+  onDeleteSingleTarjeta?: (
+    id: string,
+    options?: { legacyConfirmed?: boolean }
+  ) => Promise<{ ok: boolean; error?: string; isRlsError?: boolean }>;
+  onOpenRlsHelp?: () => void;
 }
 
 type TestItemCategory = 'LDA' | 'FDC' | 'MEJORA' | 'LILA_ESTANDAR' | 'LILA_EJECUCION';
@@ -46,9 +52,18 @@ export const TestRecordsAdminModal: React.FC<TestRecordsAdminModalProps> = ({
   onToggleTestMode,
   onClose,
   onDeleteTestRecords,
+  onDeleteSingleTarjeta,
+  onOpenRlsHelp,
 }) => {
+  const [adminTab, setAdminTab] = useState<'marked' | 'by-id'>('marked');
   const [filterCat, setFilterCat] = useState<'ALL' | TestItemCategory>('ALL');
   const [search, setSearch] = useState('');
+  const [legacyQuery, setLegacyQuery] = useState('');
+  const [selectedLegacyId, setSelectedLegacyId] = useState('');
+  const [singleDeleteCard, setSingleDeleteCard] = useState<TarjetaDemac | null>(null);
+  const [singleDeleting, setSingleDeleting] = useState(false);
+  const [singleDeleteError, setSingleDeleteError] = useState('');
+  const [singleDeleteIsRls, setSingleDeleteIsRls] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [confirmPayload, setConfirmPayload] = useState<TestRecordsBatchDeletePayload | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -138,6 +153,7 @@ export const TestRecordsAdminModal: React.FC<TestRecordsAdminModalProps> = ({
       if (filterCat !== 'ALL' && item.category !== filterCat) return false;
       if (!q) return true;
       return (
+        item.id.toLowerCase().includes(q) ||
         item.code.toLowerCase().includes(q) ||
         item.title.toLowerCase().includes(q) ||
         item.subtitle.toLowerCase().includes(q) ||
@@ -145,6 +161,28 @@ export const TestRecordsAdminModal: React.FC<TestRecordsAdminModalProps> = ({
       );
     });
   }, [testItems, filterCat, search]);
+
+  const filteredLegacyCards = useMemo(() => {
+    const q = legacyQuery.trim().toLowerCase();
+    return [...db.tarjetas]
+      .filter((t) => {
+        if (!q) return true;
+        return (
+          t.id.toLowerCase().includes(q) ||
+          t.codigo.toLowerCase().includes(q) ||
+          t.descripcion.toLowerCase().includes(q) ||
+          (t.area || '').toLowerCase().includes(q) ||
+          (t.equipo || '').toLowerCase().includes(q) ||
+          (t.responsable || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => b.fecha.localeCompare(a.fecha) || b.codigo.localeCompare(a.codigo));
+  }, [db.tarjetas, legacyQuery]);
+
+  const selectedLegacyCard = useMemo(
+    () => db.tarjetas.find((t) => t.id === selectedLegacyId) || null,
+    [db.tarjetas, selectedLegacyId]
+  );
 
   if (!open) return null;
 
@@ -349,6 +387,38 @@ export const TestRecordsAdminModal: React.FC<TestRecordsAdminModalProps> = ({
             </div>
           </div>
 
+          {/* Pestañas: Registros marcados vs Selección por ID único (incluye registros antiguos) */}
+          <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+            <button
+              type="button"
+              onClick={() => {
+                setAdminTab('marked');
+                setConfirmPayload(null);
+              }}
+              className={`px-3.5 py-2 text-xs font-bold rounded-lg border cursor-pointer ${
+                adminTab === 'marked'
+                  ? 'bg-[#14532D] text-white border-[#14532D]'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              Registros marcados como prueba ({testItems.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAdminTab('by-id');
+                setConfirmPayload(null);
+              }}
+              className={`px-3.5 py-2 text-xs font-bold rounded-lg border cursor-pointer ${
+                adminTab === 'by-id'
+                  ? 'bg-[#14532D] text-white border-[#14532D]'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              Seleccionar por ID / registros antiguos ({db.tarjetas.length})
+            </button>
+          </div>
+
           {feedback && (
             <div
               className={`p-3 rounded-lg border text-xs flex items-start gap-2 ${
@@ -365,6 +435,137 @@ export const TestRecordsAdminModal: React.FC<TestRecordsAdminModalProps> = ({
               <span>{feedback.text}</span>
             </div>
           )}
+
+          {adminTab === 'by-id' ? (
+            <div className="space-y-4">
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-xs text-amber-950 leading-relaxed">
+                <strong>Eliminación individual por ID único:</strong> Si creaste una tarjeta de prueba antes de activar la marca automática, búscala o selecciónala por su <strong>ID único</strong> o <strong>código</strong>. Cada registro sin marca de prueba requiere confirmación individual para evitar borrar tarjetas reales accidentalmente.
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Buscar por ID único, código o descripción
+                  </label>
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="search"
+                      value={legacyQuery}
+                      onChange={(e) => setLegacyQuery(e.target.value)}
+                      placeholder="Ej.: lda_..., fdc_..., LDA-001..."
+                      className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg focus:border-[#14532D] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Seleccionar registro por identificador único (ID)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={selectedLegacyId}
+                      onChange={(e) => setSelectedLegacyId(e.target.value)}
+                      className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg bg-white focus:border-[#14532D] focus:outline-none"
+                    >
+                      <option value="">-- Seleccione ID de tarjeta --</option>
+                      {filteredLegacyCards.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.codigo} · ID: {c.id} · {c.fecha}
+                        </option>
+                      ))}
+                    </select>
+                    {selectedLegacyCard && onDeleteSingleTarjeta && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSingleDeleteError('');
+                          setSingleDeleteIsRls(false);
+                          setSingleDeleteCard(selectedLegacyCard);
+                        }}
+                        className="px-3 py-2 rounded-lg border border-red-200 bg-red-50 text-xs font-bold text-red-700 hover:bg-red-100 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Eliminar</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="border border-slate-200 rounded-xl overflow-hidden">
+                {filteredLegacyCards.length > 0 ? (
+                  <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                    {filteredLegacyCards.map((card) => {
+                      const marked = isTestTarjeta(card);
+                      return (
+                        <div
+                          key={card.id}
+                          className={`px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                            selectedLegacyId === card.id ? 'bg-emerald-50/60' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-mono font-bold text-[#14532D]">
+                                {card.codigo}
+                              </span>
+                              <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-slate-100 text-slate-700">
+                                {card.tipo}
+                              </span>
+                              {marked ? (
+                                <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded bg-amber-100 text-amber-800 border border-amber-200">
+                                  Prueba
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-slate-100 text-slate-600 border border-slate-200">
+                                  Sin marca previa
+                                </span>
+                              )}
+                              <span className="font-mono text-[11px] text-slate-500">
+                                {card.fecha}
+                              </span>
+                            </div>
+                            <p className="text-[11px] font-mono text-slate-500 break-all mt-0.5">
+                              ID: {card.id}
+                            </p>
+                            <p className="text-xs font-semibold text-slate-900 mt-1 line-clamp-1">
+                              {card.descripcion || 'Sin descripción'}
+                            </p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {[card.area, card.equipo, card.responsable].filter(Boolean).join(' · ') ||
+                                'Sin detalles adicionales'}
+                            </p>
+                          </div>
+
+                          {onDeleteSingleTarjeta && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSingleDeleteError('');
+                                setSingleDeleteIsRls(false);
+                                setSingleDeleteCard(card);
+                              }}
+                              className="px-3 py-1.5 rounded-md border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1 self-start sm:self-center shrink-0 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Eliminar</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="py-10 px-4 text-center text-xs text-slate-500">
+                    No se encontraron tarjetas con ese identificador o criterio.
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
 
           {/* Vista de Confirmación Antes de Eliminar */}
           {confirmPayload ? (
@@ -550,7 +751,7 @@ export const TestRecordsAdminModal: React.FC<TestRecordsAdminModalProps> = ({
                             className="px-2.5 py-1.5 rounded-md border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1 shrink-0 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                            <span>Eliminar prueba</span>
+                            <span>Eliminar</span>
                           </button>
                         </div>
                       );
@@ -560,15 +761,18 @@ export const TestRecordsAdminModal: React.FC<TestRecordsAdminModalProps> = ({
                   <div className="py-10 px-4 text-center text-xs text-slate-500 space-y-1">
                     <p className="font-semibold text-slate-700">
                       {testItems.length === 0
-                        ? 'No hay registros de prueba almacenados actualmente.'
+                        ? 'No hay registros marcados automáticamente como prueba.'
                         : 'Ningún registro de prueba coincide con el filtro actual.'}
                     </p>
                     <p>
-                      Activa el Modo de Pruebas arriba antes de crear tarjetas, mejoras o registros LILA de ejemplo.
+                      Si deseas eliminar un registro antiguo sin marca de prueba, cambia a la pestaña{' '}
+                      <strong>Seleccionar por ID / registros antiguos</strong>.
                     </p>
                   </div>
                 )}
               </div>
+            </>
+          )}
             </>
           )}
         </div>
@@ -576,8 +780,17 @@ export const TestRecordsAdminModal: React.FC<TestRecordsAdminModalProps> = ({
         {/* Pie */}
         <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
           <p className="text-xs text-slate-600 tabular-nums">
-            Registros de prueba detectados: <strong>{testItems.length}</strong> · Seleccionados:{' '}
-            <strong>{selectedCount}</strong>
+            {adminTab === 'by-id' ? (
+              <>
+                Tarjetas disponibles: <strong>{db.tarjetas.length}</strong> · Eliminación individual
+                protegida por ID
+              </>
+            ) : (
+              <>
+                Registros de prueba detectados: <strong>{testItems.length}</strong> · Seleccionados:{' '}
+                <strong>{selectedCount}</strong>
+              </>
+            )}
           </p>
 
           <div className="flex items-center justify-end gap-2">
@@ -589,7 +802,7 @@ export const TestRecordsAdminModal: React.FC<TestRecordsAdminModalProps> = ({
             >
               Cerrar
             </button>
-            {!confirmPayload && (
+            {adminTab === 'marked' && !confirmPayload && (
               <button
                 type="button"
                 disabled={selectedCount === 0}
@@ -603,6 +816,70 @@ export const TestRecordsAdminModal: React.FC<TestRecordsAdminModalProps> = ({
           </div>
         </div>
       </div>
+
+      <ConfirmDeleteModal
+        open={Boolean(singleDeleteCard)}
+        title={
+          singleDeleteCard && isTestTarjeta(singleDeleteCard)
+            ? 'Confirmar eliminación de registro de prueba'
+            : 'Confirmar eliminación de registro por ID'
+        }
+        itemLabel={
+          singleDeleteCard
+            ? `${singleDeleteCard.codigo} (${singleDeleteCard.tipo})${
+                isTestTarjeta(singleDeleteCard) ? ' · Registro de prueba' : ''
+              }${singleDeleteCard.area ? ` · ${singleDeleteCard.area}` : ''} · ${
+                singleDeleteCard.fecha
+              }`
+            : undefined
+        }
+        recordId={singleDeleteCard?.id}
+        recordDescription={singleDeleteCard?.descripcion}
+        message="¿Está seguro de que desea eliminar este registro de Supabase? Esta acción no se puede deshacer."
+        deleting={singleDeleting}
+        error={singleDeleteError}
+        isRlsError={singleDeleteIsRls}
+        onOpenRlsHelp={onOpenRlsHelp}
+        confirmLabel="Eliminar"
+        requireAdminAck={Boolean(singleDeleteCard && !isTestTarjeta(singleDeleteCard))}
+        requireTypedConfirmation={
+          singleDeleteCard && !isTestTarjeta(singleDeleteCard) ? singleDeleteCard.codigo : undefined
+        }
+        onCancel={() => {
+          setSingleDeleteError('');
+          setSingleDeleteIsRls(false);
+          setSingleDeleteCard(null);
+        }}
+        onConfirm={async () => {
+          if (!singleDeleteCard || !onDeleteSingleTarjeta) return;
+          setSingleDeleting(true);
+          setSingleDeleteError('');
+          setSingleDeleteIsRls(false);
+          try {
+            const legacyConfirmed = !isTestTarjeta(singleDeleteCard);
+            const res = await onDeleteSingleTarjeta(singleDeleteCard.id, { legacyConfirmed });
+            if (!res.ok) {
+              setSingleDeleteError(res.error || 'No se pudo eliminar el registro en Supabase.');
+              setSingleDeleteIsRls(
+                Boolean(
+                  res.isRlsError ||
+                    (res.error || '').toLowerCase().includes('rls') ||
+                    (res.error || '').includes('42501')
+                )
+              );
+              return;
+            }
+            setFeedback({
+              type: 'success',
+              text: `Se eliminó correctamente la tarjeta ${singleDeleteCard.codigo} (ID: ${singleDeleteCard.id}).`,
+            });
+            setSelectedLegacyId('');
+            setSingleDeleteCard(null);
+          } finally {
+            setSingleDeleting(false);
+          }
+        }}
+      />
     </div>
   );
 };

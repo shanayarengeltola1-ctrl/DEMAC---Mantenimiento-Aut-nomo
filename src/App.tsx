@@ -321,18 +321,24 @@ export default function App() {
     );
   };
 
-  const handleDeleteTarjeta = async (id: string): Promise<CrudActionResult> => {
+  const handleDeleteTarjeta = async (
+    id: string,
+    options?: { legacyConfirmed?: boolean }
+  ): Promise<CrudActionResult> => {
     const target = db.tarjetas.find((t) => t.id === id);
-    if (!target || !isTestTarjeta(target)) {
+    if (!target || (!isTestTarjeta(target) && !options?.legacyConfirmed)) {
       return {
         ok: false,
         error:
-          'Solo se permite eliminar tarjetas marcadas como registro de prueba (es_prueba = true). Las tarjetas reales LDA y FDC están protegidas.',
+          'Solo se permite eliminar registros marcados como prueba o confirmados individualmente por el administrador. Las tarjetas reales LDA y FDC están protegidas.',
       };
     }
 
     return executeCloudWrite(
-      () => deleteTestTarjetaFromSupabase(target),
+      () =>
+        deleteTestTarjetaFromSupabase(target, {
+          legacyAdminConfirmed: options?.legacyConfirmed,
+        }),
       (prev) => ({
         ...prev,
         tarjetas: prev.tarjetas.filter((t) => t.id !== id),
@@ -743,6 +749,10 @@ export default function App() {
                   onQuickCreateCard={handleQuickCreateCard}
                   onExportExcel={() => exportDatabaseToExcel(db, 'DEMAC_Ariztia_Resumen')}
                   onDeleteTarjeta={handleDeleteTarjeta}
+                  onOpenRlsHelp={() => {
+                    setSettingsFocusRls(true);
+                    setSettingsOpen(true);
+                  }}
                 />
               )}
               {activeModule === 'lda' && (
@@ -857,6 +867,12 @@ export default function App() {
         onToggleTestMode={handleToggleTestMode}
         onClose={() => setTestAdminOpen(false)}
         onDeleteTestRecords={handleDeleteTestRecordsBatch}
+        onDeleteSingleTarjeta={handleDeleteTarjeta}
+        onOpenRlsHelp={() => {
+          setTestAdminOpen(false);
+          setSettingsFocusRls(true);
+          setSettingsOpen(true);
+        }}
       />
 
       <OfflineIndicator />
